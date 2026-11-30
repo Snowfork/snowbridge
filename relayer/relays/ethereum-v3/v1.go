@@ -104,7 +104,8 @@ func (r *Relay) findV1Events(
 }
 
 // collectV1Piggybacks gathers unprocessed V1 messages that already prove against
-// on-chain LC (or against checkpoint when provided). V1 always piggybacks — no fee gate.
+// on-chain LC (or against checkpoint when provided). Gated later: piggyback on a
+// paying V2 ForceBatch, or past max delay as a V1-only submit (no beacon).
 // Nonces are collected contiguously from paraNonce+1 (InboundQueue is sequential): the
 // first not-ready or banned nonce stops the run so we never jump ahead.
 func (r *Relay) collectV1Piggybacks(
@@ -253,19 +254,31 @@ func cacheProofFromUpdate(update *scale.Update) cache.Proof {
 	}
 }
 
-// appendV1ToBatch adds EthereumInboundQueue.submit calls (legacy V1 pallet).
-func (r *Relay) appendV1ToBatch(extrinsics []string, payloads []interface{}, cands []v1Candidate) ([]string, []interface{}, error) {
+// appendV1Calls builds EthereumInboundQueue.submit batch calls (legacy V1 pallet)
+// with pastMaxDelay set from the event block vs the current EL tip.
+func (r *Relay) appendV1Calls(cands []v1Candidate, currentBlock uint64) ([]batchCall, error) {
+	out := make([]batchCall, 0, len(cands))
 	for _, c := range cands {
 		c.inboundMsg.Proof.ExecutionProof = c.proof
 		submitPayload, err := r.paraconn.GenerateSubmitMessagePayload(c.inboundMsg)
 		if err != nil {
-			return nil, nil, fmt.Errorf("generate V1 submit payload nonce %d: %w", c.ev.Nonce, err)
+			return nil, fmt.Errorf("generate V1 submit payload nonce %d: %w", c.ev.Nonce, err)
 		}
-		extrinsics = append(extrinsics, "EthereumInboundQueue.submit")
-		payloads = append(payloads, submitPayload)
-		log.WithField("nonce", c.ev.Nonce).Info("[instant-eth] Including EthereumInboundQueue.submit (V1) in force_batch")
+		past := v1PastMaxDelay(c.ev, currentBlock)
+		out = append(out, batchCall{
+			name:    "EthereumInboundQueue.submit",
+			payload: submitPayload,
+			v1: &v1Economics{
+				nonce:        c.ev.Nonce,
+				pastMaxDelay: past,
+			},
+		})
+		log.WithFields(log.Fields{
+			"nonce":        c.ev.Nonce,
+			"pastMaxDelay": past,
+		}).Info("[instant-eth] Including EthereumInboundQueue.submit (V1) in force_batch")
 	}
-	return extrinsics, payloads, nil
+	return out, nil
 }
 
 func (r *Relay) makeInboundMessageFromLog(ctx context.Context, raw *goethtypes.Log) (*parachain.MessageV3, error) {

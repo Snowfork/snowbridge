@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -15,10 +16,14 @@ import (
 
 const (
 	defaultEndpoint = "https://api.trmlabs.com/public/v1/sanctions/screening"
-	defaultCacheTTL = 6 * time.Hour
+	// Clean (not sanctioned) results are cached this long when CacheTTL is unset.
+	defaultCacheTTL = 7 * 24 * time.Hour
 	httpTimeout     = 5 * time.Second
 	fetchAttempts   = 3
 	fetchRetryWait  = 200 * time.Millisecond
+	// Floor when TRM returns 429 without a usable Wait / Retry-After.
+	defaultRateLimitCooldown = time.Minute
+	maxRateLimitCooldown     = 24 * time.Hour
 )
 
 // Config configures the TRM Sanctions Screening client.
@@ -28,6 +33,9 @@ type Config struct {
 	Enabled  bool
 	ApiKey   string
 	CacheTTL time.Duration
+	// CachePath is a SQLite file shared across relayer processes (e.g. both
+	// fastpaths). Empty keeps an in-memory cache only.
+	CachePath string
 }
 
 type OFAC struct {
@@ -37,14 +45,16 @@ type OFAC struct {
 	cacheTTL time.Duration
 	client   *http.Client
 	now      func() time.Time
+	store    *store
 
-	mu    sync.Mutex
-	cache map[string]cacheEntry
+	mu            sync.Mutex
+	cache         map[string]cacheEntry
+	cooldownUntil time.Time // no TRM calls until this instant (429)
 }
 
 type cacheEntry struct {
 	banned    bool
-	expiresAt time.Time // zero means no expiry (used for sanctioned hits)
+	expiresAt time.Time // zero means no expiry (sanctioned hits)
 }
 
 type screenRequest struct {
@@ -61,7 +71,7 @@ func New(cfg Config) *OFAC {
 	if ttl <= 0 {
 		ttl = defaultCacheTTL
 	}
-	return &OFAC{
+	o := &OFAC{
 		enabled:  cfg.Enabled,
 		apiKey:   cfg.ApiKey,
 		endpoint: defaultEndpoint,
@@ -70,6 +80,36 @@ func New(cfg Config) *OFAC {
 		now:      time.Now,
 		cache:    make(map[string]cacheEntry),
 	}
+	if cfg.CachePath != "" {
+		st, err := openStore(cfg.CachePath)
+		if err != nil {
+			log.WithError(err).WithField("path", cfg.CachePath).
+				Error("OFAC persistent cache open failed; continuing memory-only")
+		} else {
+			o.store = st
+			if until, err := st.getCooldownUntil(); err != nil {
+				log.WithError(err).Warn("OFAC persistent cooldown load failed")
+			} else if !until.IsZero() {
+				o.cooldownUntil = until
+				if o.now().Before(until) {
+					log.WithField("until", until.UTC().Format(time.RFC3339)).
+						Info("OFAC restored rate-limit cooldown from cache")
+				}
+			}
+		}
+	}
+	return o
+}
+
+func (o *OFAC) Close() {
+	if o == nil {
+		return
+	}
+	o.mu.Lock()
+	st := o.store
+	o.store = nil
+	o.mu.Unlock()
+	st.close()
 }
 
 // IsBanned reports whether source or any destination is sanctioned.
@@ -117,6 +157,7 @@ func (o *OFAC) screen(addresses []string) (map[string]bool, error) {
 
 	now := o.now()
 	o.mu.Lock()
+	st := o.store
 	for _, addr := range addresses {
 		key := normalizeAddress(addr)
 		if _, ok := seen[key]; ok {
@@ -131,28 +172,87 @@ func (o *OFAC) screen(addresses []string) (map[string]bool, error) {
 	}
 	o.mu.Unlock()
 
+	if len(missing) > 0 && st != nil {
+		keys := make([]string, len(missing))
+		for i, addr := range missing {
+			keys[i] = normalizeAddress(addr)
+		}
+		stored, err := st.getMany(keys, now)
+		if err != nil {
+			log.WithError(err).Warn("OFAC persistent cache read failed")
+		} else if len(stored) > 0 {
+			stillMissing := make([]string, 0, len(missing))
+			o.mu.Lock()
+			for _, addr := range missing {
+				key := normalizeAddress(addr)
+				if entry, ok := stored[key]; ok {
+					o.cache[key] = entry
+					out[key] = entry.banned
+					continue
+				}
+				stillMissing = append(stillMissing, addr)
+			}
+			o.mu.Unlock()
+			missing = stillMissing
+		}
+	}
+
 	if len(missing) == 0 {
+		return out, nil
+	}
+
+	o.mu.Lock()
+	until := o.cooldownUntil
+	o.mu.Unlock()
+	if !until.IsZero() && now.Before(until) {
+		// Skip OFAC for uncached addresses during cooldown so delivery is not stalled.
+		log.WithFields(log.Fields{
+			"addresses": missing,
+			"until":     until.UTC().Format(time.RFC3339),
+		}).Warn("OFAC rate-limit cooldown active; skipping OFAC check")
+		for _, addr := range missing {
+			out[normalizeAddress(addr)] = false
+		}
 		return out, nil
 	}
 
 	fetched, err := o.fetch(missing)
 	if err != nil {
+		o.mu.Lock()
+		until = o.cooldownUntil
+		o.mu.Unlock()
+		if !until.IsZero() && o.now().Before(until) {
+			log.WithError(err).WithFields(log.Fields{
+				"addresses": missing,
+				"until":     until.UTC().Format(time.RFC3339),
+			}).Warn("OFAC rate-limited; skipping OFAC check")
+			for _, addr := range missing {
+				out[normalizeAddress(addr)] = false
+			}
+			return out, nil
+		}
 		return nil, err
 	}
 
 	now = o.now()
+	persist := make(map[string]cacheEntry, len(fetched))
 	o.mu.Lock()
 	for key, banned := range fetched {
 		out[key] = banned
 		entry := cacheEntry{banned: banned}
-		if banned {
-			// Sanctioned hits stay cached for the process lifetime.
-		} else {
+		if !banned {
 			entry.expiresAt = now.Add(o.cacheTTL)
 		}
 		o.cache[key] = entry
+		persist[key] = entry
 	}
 	o.mu.Unlock()
+
+	if st != nil {
+		if err := st.putMany(persist); err != nil {
+			log.WithError(err).Warn("OFAC persistent cache write failed")
+		}
+	}
 
 	return out, nil
 }
@@ -211,7 +311,12 @@ func (o *OFAC) fetchOnce(payload []byte) (map[string]bool, bool, error) {
 		return nil, true, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		retryable := resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500
+		if resp.StatusCode == http.StatusTooManyRequests {
+			o.setRateLimitCooldown(resp, respBody)
+			// Do not burn the free daily budget with immediate retries.
+			return nil, false, fmt.Errorf("TRM sanctions API HTTP %d: %s", resp.StatusCode, truncateForLog(respBody))
+		}
+		retryable := resp.StatusCode >= 500
 		return nil, retryable, fmt.Errorf("TRM sanctions API HTTP %d: %s", resp.StatusCode, truncateForLog(respBody))
 	}
 
@@ -227,6 +332,74 @@ func (o *OFAC) fetchOnce(payload []byte) (map[string]bool, bool, error) {
 		out[normalizeAddress(item.Address)] = item.IsSanctioned
 	}
 	return out, false, nil
+}
+
+func (o *OFAC) setRateLimitCooldown(resp *http.Response, body []byte) {
+	cooldown := rateLimitCooldown(resp, body)
+	until := o.now().Add(cooldown)
+	o.mu.Lock()
+	if until.After(o.cooldownUntil) {
+		o.cooldownUntil = until
+	}
+	loggedUntil := o.cooldownUntil
+	st := o.store
+	o.mu.Unlock()
+	log.WithFields(log.Fields{
+		"cooldown": cooldown.String(),
+		"until":    loggedUntil.UTC().Format(time.RFC3339),
+	}).Warn("TRM sanctions API rate-limited; pausing further OFAC requests")
+	if st != nil {
+		if err := st.setCooldownUntil(loggedUntil); err != nil {
+			log.WithError(err).Warn("OFAC persistent cooldown write failed")
+		}
+	}
+}
+
+func rateLimitCooldown(resp *http.Response, body []byte) time.Duration {
+	if resp != nil {
+		if ra := strings.TrimSpace(resp.Header.Get("Retry-After")); ra != "" {
+			if secs, err := strconv.Atoi(ra); err == nil && secs > 0 {
+				return clampCooldown(time.Duration(secs) * time.Second)
+			}
+		}
+	}
+	if d, ok := parseWaitDuration(body); ok {
+		return clampCooldown(d)
+	}
+	return defaultRateLimitCooldown
+}
+
+// parseWaitDuration reads TRM's "Wait 86400 second(s)" from the error body.
+func parseWaitDuration(body []byte) (time.Duration, bool) {
+	const marker = "Wait "
+	s := string(body)
+	i := strings.Index(s, marker)
+	if i < 0 {
+		return 0, false
+	}
+	rest := s[i+len(marker):]
+	j := 0
+	for j < len(rest) && rest[j] >= '0' && rest[j] <= '9' {
+		j++
+	}
+	if j == 0 {
+		return 0, false
+	}
+	secs, err := strconv.Atoi(rest[:j])
+	if err != nil || secs <= 0 {
+		return 0, false
+	}
+	return time.Duration(secs) * time.Second, true
+}
+
+func clampCooldown(d time.Duration) time.Duration {
+	if d < defaultRateLimitCooldown {
+		return defaultRateLimitCooldown
+	}
+	if d > maxRateLimitCooldown {
+		return maxRateLimitCooldown
+	}
+	return d
 }
 
 func normalizeAddress(address string) string {

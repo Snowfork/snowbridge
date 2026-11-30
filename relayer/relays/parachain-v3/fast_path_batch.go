@@ -79,6 +79,7 @@ func (li *BeefyInstantSyncer) appendV2CallsToBatch(
 	mmrAnchorRelayBlock uint64,
 	rewardAddress [32]byte,
 ) (int, error) {
+	tasks = dedupeV2Proofs(tasks)
 	count := 0
 	for _, task := range tasks {
 		if task == nil || task.MessageProofs == nil || len(*task.MessageProofs) == 0 {
@@ -169,6 +170,7 @@ func (li *BeefyInstantSyncer) appendMessagesFromScanTasks(
 	relayGasPriceWei *big.Int,
 	feeMode v1FeeMode,
 ) (int, int, error) {
+	tasks = dedupeV2Proofs(tasks)
 	v2Count := 0
 	v1Count := 0
 	for _, task := range tasks {
@@ -216,6 +218,40 @@ func (li *BeefyInstantSyncer) appendMessagesFromScanTasks(
 		}
 	}
 	return v2Count, v1Count, nil
+}
+
+// dedupeV2Proofs drops any V2 message proof whose nonce already appeared earlier
+// in tasks. A repeated nonce reverts with InvalidNonce() inside a strict
+// aggregate3 and takes the whole bundle (BEEFY update included) down with it,
+// so a scanner regression should cost a log line, not a stalled bridge.
+// Tasks are copied rather than mutated; V1 proofs are left untouched.
+func dedupeV2Proofs(tasks []*Task) []*Task {
+	seen := make(map[uint64]struct{})
+	out := make([]*Task, 0, len(tasks))
+	for _, task := range tasks {
+		if task == nil || task.MessageProofs == nil {
+			out = append(out, task)
+			continue
+		}
+		kept := make([]MessageProof, 0, len(*task.MessageProofs))
+		for _, proof := range *task.MessageProofs {
+			nonce := uint64(proof.Message.OriginalMessage.Nonce)
+			if _, dup := seen[nonce]; dup {
+				log.WithField("nonce", nonce).Error("dropping duplicate v2 nonce from batch")
+				continue
+			}
+			seen[nonce] = struct{}{}
+			kept = append(kept, proof)
+		}
+		if len(kept) == len(*task.MessageProofs) {
+			out = append(out, task)
+			continue
+		}
+		copied := *task
+		copied.MessageProofs = &kept
+		out = append(out, &copied)
+	}
+	return out
 }
 
 func (li *BeefyInstantSyncer) rewardAddressBytes() ([32]byte, error) {

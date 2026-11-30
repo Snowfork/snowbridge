@@ -5,38 +5,80 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"os"
+	"strconv"
 	"time"
 
 	log "github.com/sirupsen/logrus"
 	"github.com/snowfork/snowbridge/relayer/chain/parachain"
 	"github.com/snowfork/snowbridge/relayer/contracts"
-	"github.com/snowfork/snowbridge/relayer/prices"
+	contractsv1 "github.com/snowfork/snowbridge/relayer/contracts/v1"
 	"github.com/snowfork/snowbridge/relayer/relays/xcmv5"
 )
 
-// ethBlockTimeSecs converts PROFITABILITY_MAX_DELAY_SECS into an Ethereum block count.
+// ethBlockTimeSecs converts E→P max-delay seconds into an Ethereum block count.
 const ethBlockTimeSecs = 12
 
-// How long a V2 nonce that could not be sent stays out of candidate selection, so
-// it does not refill the force_batch cap on every scan. A soft-skipped dry-run
-// retries sooner because it may pass once an earlier message lands.
+// E→P (V1+V2) shares PROFITABILITY_MAX_DELAY_SECS (4h default, same as P→E).
+// Override on the ethereum-v3 process; 0 disables the valve.
 const (
-	underpaidRetry = 30 * time.Minute
-	dryRunRetry    = 5 * time.Minute
+	maxDelaySecsEnvKey     = "PROFITABILITY_MAX_DELAY_SECS"
+	defaultE2PMaxDelaySecs = 14400 // 4 hours
+	underpaidRetry         = 30 * time.Minute
+	dryRunRetry            = 5 * time.Minute
 )
 
 // ErrAssetHubDryRunRejected marks a permanent AH dry_run_xcm reject (dead-letter).
 // See skipAssetHubDryRunFailure for when it is returned vs soft-skipped.
 var ErrAssetHubDryRunRejected = errors.New("asset hub dry-run rejected")
 
-// v2PastMaxDelay is true when the message is old enough that fee/batch gates
-// may be bypassed. MaxDelayBlocks(0) disables the valve.
-func v2PastMaxDelay(ev *contracts.GatewayOutboundMessageAccepted, currentBlock uint64) bool {
-	maxDelay := prices.MaxDelayBlocks(ethBlockTimeSecs)
-	if maxDelay == 0 || ev == nil || currentBlock < ev.Raw.BlockNumber {
+// e2pMaxDelaySecs is the E→P profitability max-delay budget (4h default).
+func e2pMaxDelaySecs() uint64 {
+	valStr := os.Getenv(maxDelaySecsEnvKey)
+	if valStr == "" {
+		return defaultE2PMaxDelaySecs
+	}
+	secs, err := strconv.ParseUint(valStr, 10, 64)
+	if err != nil {
+		log.Warnf("Invalid value for %s: %q, using default %d", maxDelaySecsEnvKey, valStr, defaultE2PMaxDelaySecs)
+		return defaultE2PMaxDelaySecs
+	}
+	return secs
+}
+
+// e2pMaxDelayBlocks converts e2pMaxDelaySecs into Ethereum blocks.
+func e2pMaxDelayBlocks() uint64 {
+	secs := e2pMaxDelaySecs()
+	if secs == 0 {
+		return 0
+	}
+	return secs / ethBlockTimeSecs
+}
+
+// pastMaxDelayBlocks is true when eventBlock is at least maxDelay blocks behind
+// currentBlock. maxDelay 0 disables the valve.
+func pastMaxDelayBlocks(maxDelay, eventBlock, currentBlock uint64) bool {
+	if maxDelay == 0 || currentBlock < eventBlock {
 		return false
 	}
-	return currentBlock-ev.Raw.BlockNumber >= maxDelay
+	return currentBlock-eventBlock >= maxDelay
+}
+
+// v2PastMaxDelay is true when the V2 message is past the E→P max-delay.
+func v2PastMaxDelay(ev *contracts.GatewayOutboundMessageAccepted, currentBlock uint64) bool {
+	if ev == nil {
+		return false
+	}
+	return pastMaxDelayBlocks(e2pMaxDelayBlocks(), ev.Raw.BlockNumber, currentBlock)
+}
+
+// v1PastMaxDelay is true when the V1 message is past the E→P max-delay (same as V2).
+// Overdue V1 is submitted alone (no beacon in that extrinsic), not ForceBatch'd with LC.
+func v1PastMaxDelay(ev *contractsv1.GatewayOutboundMessageAccepted, currentBlock uint64) bool {
+	if ev == nil {
+		return false
+	}
+	return pastMaxDelayBlocks(e2pMaxDelayBlocks(), ev.Raw.BlockNumber, currentBlock)
 }
 
 // skipAssetHubDryRunFailure never submits on AH dry_run_xcm reject. Soft-skips
@@ -44,7 +86,7 @@ func v2PastMaxDelay(ev *contracts.GatewayOutboundMessageAccepted, currentBlock u
 // message can retry; returns ErrAssetHubDryRunRejected past max-delay, or
 // immediately when max-delay is unset.
 func skipAssetHubDryRunFailure(nonce uint64, ev *contracts.GatewayOutboundMessageAccepted, currentBlock uint64, ahErr string) (ok bool, err error) {
-	maxDelay := prices.MaxDelayBlocks(ethBlockTimeSecs)
+	maxDelay := e2pMaxDelayBlocks()
 	pastDelay := v2PastMaxDelay(ev, currentBlock)
 	if maxDelay > 0 && !pastDelay {
 		log.WithFields(log.Fields{

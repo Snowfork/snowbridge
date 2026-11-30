@@ -42,7 +42,8 @@
   "deadNoncesPath": "${ETHEREUM_V3_DEAD_NONCES_PATH}",
   "ofac": {
     "enabled": ${OFAC_ENABLED},
-    "apiKey": "${TRM_API_KEY}"
+    "apiKey": "${TRM_API_KEY}",
+    "cache-path": "${OFAC_CACHE_PATH}"
   },
   "gasEstimation": {
     "enabled": ${GAS_ESTIMATION_ENABLED},

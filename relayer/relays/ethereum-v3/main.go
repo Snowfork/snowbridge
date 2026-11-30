@@ -95,6 +95,14 @@ func (k wakeKind) allowBeaconSubmit() bool {
 	return k == wakeStartup || k == wakeSSE
 }
 
+// useOnchainScanTip is true for message-only wakes: scan and pastMaxDelay use the
+// Bridge Hub LC execution tip (messages already finalizable on-chain), not the
+// BSS eth finalized checkpoint. SSE/startup keep the BSS tip so they can submit
+// a new LC when ahead of on-chain.
+func (k wakeKind) useOnchainScanTip() bool {
+	return k == wakeOnchainLC || k == wakeMessagePoll
+}
+
 var messagePollInterval = messagePollIntervalFromEnv()
 
 func messagePollIntervalFromEnv() time.Duration {
@@ -228,9 +236,10 @@ func (r *Relay) Start(ctx context.Context, eg *errgroup.Group) error {
 	p := protocol.New(r.config.Source.Beacon.Spec, r.config.Sink.Parachain.HeaderRedundancy)
 
 	r.ofac = ofac.New(ofac.Config{
-		Enabled:  r.config.OFAC.Enabled,
-		ApiKey:   r.config.OFAC.ApiKey,
-		CacheTTL: time.Duration(r.config.OFAC.CacheTTLSecs) * time.Second,
+		Enabled:   r.config.OFAC.Enabled,
+		ApiKey:    r.config.OFAC.ApiKey,
+		CacheTTL:  time.Duration(r.config.OFAC.CacheTTLSecs) * time.Second,
+		CachePath: r.config.OFAC.CachePath,
 	})
 
 	beaconAPI := api.NewBeaconClient(r.config.Source.Beacon.ParseEndpoints())
@@ -261,7 +270,11 @@ func (r *Relay) Start(ctx context.Context, eg *errgroup.Group) error {
 		"serviceFeeRecipients": len(r.serviceFeeRecipients),
 	}).Info("relayer config")
 
-	log.WithField("gasEstimation", r.gasEstimator.Enabled()).Info("[instant-eth] ethereum-v3: tip + beacon catch-up; V2 gas-estimator optional; V1 tip piggyback always")
+	log.WithFields(log.Fields{
+		"gasEstimation":     r.gasEstimator.Enabled(),
+		"e2pMaxDelayBlocks": e2pMaxDelayBlocks(),
+		"e2pMaxDelaySecs":   e2pMaxDelaySecs(),
+	}).Info("[instant-eth] ethereum-v3: SSE tip + on-chain message-poll + beacon catch-up; V2 gas-estimator optional; V1 attaches on paying V2 or E→P max delay")
 
 	// Seed on-chain LC slot so SubscribeStorage's initial value does not wake the worker.
 	if onchain, err := r.writer.GetLastFinalizedHeaderStateAtBestBlock(); err != nil {
@@ -361,11 +374,7 @@ func (r *Relay) Start(ctx context.Context, eg *errgroup.Group) error {
 }
 
 func (r *Relay) runBatchRelay(ctx context.Context, kind wakeKind) error {
-	checkpoint, err := r.beaconAPI.GetFinalizedCheckpoint()
-	if err != nil {
-		return fmt.Errorf("fetch finalized checkpoint: %w", err)
-	}
-	return r.doScanAndBatchRelay(ctx, checkpoint, kind)
+	return r.doScanAndBatchRelay(ctx, kind)
 }
 
 func (r *Relay) handleLoopError(ctx context.Context, err error, what string) error {
@@ -1004,30 +1013,56 @@ func (r *Relay) executionBlockNumberFromBeaconBlock(ctx context.Context, beaconB
 	return header.Number.Uint64(), nil
 }
 
-func (r *Relay) doScanAndBatchRelay(ctx context.Context, checkpoint api.FinalizedCheckpoint, kind wakeKind) error {
+func (r *Relay) doScanAndBatchRelay(ctx context.Context, kind wakeKind) error {
 	r.ethMu.RLock()
 	defer r.ethMu.RUnlock()
 
-	beaconBlock, err := r.beaconAPI.GetBeaconBlock(checkpoint.FinalizedBlockRoot)
+	// Best block for on-chain LC (finalized head can lag peer submits).
+	lastFinalizedHeaderState, err := r.writer.GetLastFinalizedHeaderStateAtBestBlock()
 	if err != nil {
-		return fmt.Errorf("get beacon block for root %s: %w", checkpoint.FinalizedBlockRoot.Hex(), err)
+		return fmt.Errorf("fetch last finalized header state: %w", err)
 	}
 
-	finalizedSlot, err := util.ToUint64(beaconBlock.Data.Message.Slot)
-	if err != nil {
-		return fmt.Errorf("parse finalized beacon block slot: %w", err)
+	var scanRoot common.Hash
+	if kind.useOnchainScanTip() {
+		scanRoot = lastFinalizedHeaderState.BeaconBlockRoot
+	} else {
+		checkpoint, err := r.beaconAPI.GetFinalizedCheckpoint()
+		if err != nil {
+			return fmt.Errorf("fetch finalized checkpoint: %w", err)
+		}
+		scanRoot = checkpoint.FinalizedBlockRoot
 	}
 
-	r.mu.Lock()
-	r.latestFinalizedSlot = finalizedSlot
-	r.mu.Unlock()
+	beaconBlock, err := r.beaconAPI.GetBeaconBlock(scanRoot)
+	if err != nil {
+		return fmt.Errorf("get beacon block for scan root %s: %w", scanRoot.Hex(), err)
+	}
+
+	scanSlot, err := util.ToUint64(beaconBlock.Data.Message.Slot)
+	if err != nil {
+		return fmt.Errorf("parse scan beacon block slot: %w", err)
+	}
+	if kind.useOnchainScanTip() {
+		// Prefer on-chain slot when the API block is missing/empty-slot quirky.
+		scanSlot = lastFinalizedHeaderState.BeaconSlot
+	} else {
+		// Only SSE/startup advance the eth-checkpoint dedupe; message-only wakes
+		// must not suppress a later SSE beacon submit for the same slot.
+		r.mu.Lock()
+		r.latestFinalizedSlot = scanSlot
+		r.mu.Unlock()
+	}
 
 	log.WithFields(log.Fields{
-		"slot": finalizedSlot,
-		"wake": kind.String(),
+		"slot":          scanSlot,
+		"wake":          kind.String(),
+		"onchainTip":    kind.useOnchainScanTip(),
+		"onchainSlot":   lastFinalizedHeaderState.BeaconSlot,
+		"scanBlockRoot": scanRoot.Hex(),
 	}).Info("[instant-eth] Scanning for batch relay task")
 
-	executionBlockNumber, err := r.executionBlockNumberFromBeaconBlock(ctx, &beaconBlock, checkpoint.FinalizedBlockRoot)
+	executionBlockNumber, err := r.executionBlockNumberFromBeaconBlock(ctx, &beaconBlock, scanRoot)
 	if err != nil {
 		return err
 	}
@@ -1050,13 +1085,8 @@ func (r *Relay) doScanAndBatchRelay(ctx context.Context, checkpoint api.Finalize
 		"paraNonces":           paraNonces,
 		"ethNonce":             ethNonce,
 		"executionBlockNumber": executionBlockNumber,
+		"onchainTip":           kind.useOnchainScanTip(),
 	}).Info("[instant-eth] Polled nonces for batch relay")
-
-	// Best block for on-chain LC slot (finalized head can lag peer submits).
-	lastFinalizedHeaderState, err := r.writer.GetLastFinalizedHeaderStateAtBestBlock()
-	if err != nil {
-		return fmt.Errorf("fetch last finalized header state: %w", err)
-	}
 
 	maxMessages := int(r.writer.MaxWatchedExtrinsics()) - 1 // force_batch cap; nonce order keeps oldest
 	if maxMessages <= 0 {
@@ -1109,13 +1139,13 @@ func (r *Relay) doScanAndBatchRelay(ctx context.Context, checkpoint api.Finalize
 	}
 
 	if len(candidates) == 0 {
-		log.Info("[instant-eth] No V2 candidates; will still try V1 piggyback")
+		log.Info("[instant-eth] No V2 candidates; will try V1 only if past max delay")
 	}
 
 	var sharedFinalizedPayload *scale.Update
 	var checkpointProof cache.Proof
 	if includeBeacon && kind.allowBeaconSubmit() && len(candidates) > 0 {
-		requiredSlot := finalizedSlot
+		requiredSlot := scanSlot
 		for i := range candidates {
 			if candidates[i].needsConsensus && candidates[i].headerSlot > requiredSlot {
 				requiredSlot = candidates[i].headerSlot
@@ -1133,7 +1163,7 @@ func (r *Relay) doScanAndBatchRelay(ctx context.Context, checkpoint api.Finalize
 				"updateSlot":   updateSlot,
 				"onchainSlot":  onchainSlot,
 				"requiredSlot": requiredSlot,
-				"scanSlot":     finalizedSlot,
+				"scanSlot":     scanSlot,
 				"wake":         kind.String(),
 			}).Info("[instant-eth] LC finality_update not ready after short-poll; skipping beacon update this round")
 			includeBeacon = false
@@ -1313,13 +1343,11 @@ func (r *Relay) doScanAndBatchRelay(ctx context.Context, checkpoint api.Finalize
 		log.WithField("nonce", ev.Nonce).Info("[instant-eth] Including EthereumInboundQueueV2.submit in force_batch")
 	}
 
-	v1Extrinsics, v1Payloads, err := r.appendV1ToBatch(nil, nil, v1Cands)
+	v1Calls, err := r.appendV1Calls(v1Cands, executionBlockNumber)
 	if err != nil {
 		return err
 	}
-	for i := range v1Extrinsics {
-		calls = append(calls, batchCall{name: v1Extrinsics[i], payload: v1Payloads[i]})
-	}
+	calls = append(calls, v1Calls...)
 
 	calls, err = r.selectProfitableBatch(ctx, calls)
 	if err != nil {
@@ -1330,6 +1358,7 @@ func (r *Relay) doScanAndBatchRelay(ctx context.Context, checkpoint api.Finalize
 		return nil
 	}
 	if !batchHasMessage(calls) {
+		// Tip path does not advance LC alone; catch-up owns bare beacon submits.
 		log.Info("[instant-eth] no messages left after the batch gate; skipping")
 		return nil
 	}
@@ -1341,10 +1370,9 @@ func (r *Relay) doScanAndBatchRelay(ctx context.Context, checkpoint api.Finalize
 		}
 	}
 
-	extrinsics, payloads := callsToForceBatch(calls)
-	err = r.writer.ForceBatch(ctx, extrinsics, payloads)
+	err = r.submitBatchCalls(ctx, calls)
 	if err != nil {
-		return fmt.Errorf("submit force_batch to parachain failed: %w", err)
+		return fmt.Errorf("submit batch to parachain failed: %w", err)
 	}
 
 	log.Info("[instant-eth] force_batch extrinsic submitted successfully; verifying outcomes...")

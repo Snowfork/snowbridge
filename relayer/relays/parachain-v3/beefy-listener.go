@@ -76,8 +76,6 @@ func (li *BeefyListener) fetchLatestBeefyBlock(ctx context.Context) (uint64, typ
 
 // The maximum paras that will be included in the proof.
 // https://github.com/paritytech/polkadot-sdk/blob/d66dee3c3da836bcf41a12ca4e1191faee0b6a5b/polkadot/runtime/parachains/src/paras/mod.rs#L1225-L1232
-const MaxParaHeads = 1024
-
 // Generates a proof for an MMR leaf, and then generates a merkle proof for our parachain header, which should be verifiable against the
 // parachains root in the mmr leaf.
 //
@@ -151,35 +149,31 @@ func (li *BeefyListener) generateProof(ctx context.Context, input *ProofInput, h
 
 // Generate a merkle proof for the parachain head with input ParaId and verify with merkle root hash of all parachain heads
 func (li *BeefyListener) generateAndValidateParasHeadsMerkleProof(input *ProofInput, mmrProof *types.GenerateMMRProofResponse) (*MerkleProofData, []relaychain.ParaHead, error) {
-	// Polkadot uses the following code to generate merkle root from parachain headers:
-	// https://github.com/paritytech/polkadot-sdk/blob/d66dee3c3da836bcf41a12ca4e1191faee0b6a5b/polkadot/runtime/westend/src/lib.rs#L453-L460
-	// Truncate the ParaHeads to the 1024
-	// https://github.com/paritytech/polkadot-sdk/blob/d66dee3c3da836bcf41a12ca4e1191faee0b6a5b/polkadot/runtime/parachains/src/paras/mod.rs#L1305-L1311
-	paraHeads := input.ParaHeads
-	numParas := min(MaxParaHeads, len(paraHeads))
-	merkleProofData, err := CreateParachainMerkleProof(paraHeads[:numParas], input.ParaID)
+	// Polkadot 2.5.3+ (fellowship runtimes#1342): Paras::sorted_para_heads —
+	// all Heads, drop undersized, sort, truncate MaxParaHeads, re-insert whitelist.
+	paraHeads := relaychain.SortedParaHeadsForBeefy(input.ParaHeads)
+	merkleProofData, err := CreateParachainMerkleProof(paraHeads, input.ParaID)
 	if err != nil {
 		return nil, paraHeads, fmt.Errorf("create parachain header proof: %w", err)
 	}
-
-	// Verify merkle root generated is same as value generated in relaychain and if so exit early
 	if merkleProofData.Root.Hex() == mmrProof.Leaf.ParachainHeads.Hex() {
 		return &merkleProofData, paraHeads, nil
 	}
 
-	// Try a filtering out parathreads
 	log.WithFields(log.Fields{
 		"computedMmr": merkleProofData.Root.Hex(),
 		"mmr":         mmrProof.Leaf.ParachainHeads.Hex(),
-	}).Warn("MMR parachain merkle root does not match calculated merkle root. Trying to filtering out parathreads.")
+	}).Warn("MMR parachain merkle root does not match sorted_para_heads. Trying pre-2.5.3 parachain filter.")
 
-	paraHeads, err = li.relaychainConn.FilterParachainHeads(paraHeads, input.RelayBlockHash)
+	// Pre-2.5.3 leaves: Parachains (+ whitelist), no MIN_PARA_HEAD_LEN filter.
+	paraHeads, err = li.relaychainConn.FilterParachainHeads(input.ParaHeads, input.RelayBlockHash)
 	if err != nil {
 		return nil, paraHeads, fmt.Errorf("could not filter out parathreads: %w", err)
 	}
-
-	numParas = min(MaxParaHeads, len(paraHeads))
-	merkleProofData, err = CreateParachainMerkleProof(paraHeads[:numParas], input.ParaID)
+	if len(paraHeads) > relaychain.MaxParaHeads {
+		paraHeads = paraHeads[:relaychain.MaxParaHeads]
+	}
+	merkleProofData, err = CreateParachainMerkleProof(paraHeads, input.ParaID)
 	if err != nil {
 		return nil, paraHeads, fmt.Errorf("create parachain header proof: %w", err)
 	}

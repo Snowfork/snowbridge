@@ -8,12 +8,12 @@ import (
 	"github.com/snowfork/snowbridge/relayer/relays/beacon/header/syncer/scale"
 )
 
-// submitBeaconCatchUp is the Header FinalizedSubmitter: attach any V1 (always) and
-// V2 messages that prove against this update or existing on-chain finality.
-// With gas estimation on, the assembled force_batch is dry-run and V2 calls stay
-// only when their combined reward covers one batch fee plus their delivery fees.
-// Beacon+messages go in ForceBatch; solo LC uses a bare EthereumBeaconClient.submit
-// so FreeHeadersInterval / sync-committee Pays::No can apply (force_batch always pays).
+// submitBeaconCatchUp is the Header FinalizedSubmitter: attach V2 messages that
+// prove against this update or existing on-chain finality. V1 piggybacks only on
+// a paying V2 ForceBatch; V1 past the E→P max delay (4h default, same as V2) is
+// submitted alone (no beacon in that extrinsic). Solo LC and beacon+V1-only use
+// bare EthereumBeaconClient.submit so FreeHeadersInterval / sync-committee
+// Pays::No can apply (force_batch always pays).
 //
 // ParachainWriter already serializes WriteToParachainAndWatch / ForceBatch via mutex,
 // so tip and catch-up cannot double-sign.
@@ -69,14 +69,12 @@ func (r *Relay) submitBeaconCatchUp(ctx context.Context, update scale.Update) er
 		})
 		log.WithField("nonce", c.ev.Nonce).Info("[instant-eth] catch-up: Including EthereumInboundQueueV2.submit")
 	}
-	v1Extrinsics, v1Payloads, err := r.appendV1ToBatch(nil, nil, v1Cands)
+	v1Calls, err := r.appendV1Calls(v1Cands, executionBlockNumber)
 	if err != nil {
 		log.WithError(err).Warn("[instant-eth] catch-up: V1 payload failed; submitting LC alone")
 		return r.submitLightClientOnly(ctx, update)
 	}
-	for i := range v1Extrinsics {
-		calls = append(calls, batchCall{name: v1Extrinsics[i], payload: v1Payloads[i]})
-	}
+	calls = append(calls, v1Calls...)
 
 	calls, err = r.selectProfitableBatch(ctx, calls)
 	if err != nil {
@@ -88,29 +86,8 @@ func (r *Relay) submitBeaconCatchUp(ctx context.Context, update scale.Update) er
 		return nil
 	}
 
-	// Solo LC: bare submit preserves pallet Pays::No refunds. force_batch does not.
-	if !batchHasMessage(calls) {
-		return r.submitLightClientOnly(ctx, update)
-	}
-
-	extrinsics, payloads := callsToForceBatch(calls)
-	var v1Left, v2Left int
-	for _, c := range calls {
-		switch c.name {
-		case "EthereumInboundQueue.submit":
-			v1Left++
-		case "EthereumInboundQueueV2.submit":
-			v2Left++
-		}
-	}
-	log.WithFields(log.Fields{
-		"slot":  update.Payload.FinalizedHeader.Slot,
-		"v1":    v1Left,
-		"v2":    v2Left,
-		"calls": len(extrinsics),
-	}).Info("[instant-eth] catch-up ForceBatch (LC + messages)")
-
-	return r.writer.ForceBatch(ctx, extrinsics, payloads)
+	log.WithField("slot", update.Payload.FinalizedHeader.Slot).Info("[instant-eth] catch-up submit")
+	return r.submitBatchCalls(ctx, calls)
 }
 
 func (r *Relay) submitLightClientOnly(ctx context.Context, update scale.Update) error {
