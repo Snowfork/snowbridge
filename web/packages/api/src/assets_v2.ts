@@ -41,9 +41,10 @@ export function supportsEthereumToPolkadotV2(parachain: Parachain): boolean {
     )
 }
 
+// Ether as a fee asset (hasEthBalance) is not required: the DOT- and native-fee options
+// swap for Ether on Asset Hub, so the parachain never pays fees in Ether.
 export function supportsPolkadotToEthereumV2(parachain: Parachain): boolean {
     return (
-        parachain.features.hasEthBalance &&
         parachain.features.hasXcmPaymentApi &&
         parachain.features.supportsAliasOrigin &&
         parachain.features.xcmVersion === "v5" &&
