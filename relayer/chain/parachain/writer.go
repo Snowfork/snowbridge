@@ -430,7 +430,7 @@ func (wr *ParachainWriter) queryAccountNonce() (uint32, error) {
 		return 0, err
 	}
 	if !ok {
-		return 0, fmt.Errorf("no account info found for %s", wr.conn.Keypair().URI)
+		return 0, fmt.Errorf("no account info found for %s", wr.conn.Keypair().Address)
 	}
 
 	return uint32(accountInfo.Nonce), nil
