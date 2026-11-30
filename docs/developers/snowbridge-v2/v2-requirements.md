@@ -27,7 +27,7 @@ Locations below are relative to the parachain unless stated otherwise.
 | API | Method | Used for | Requirement |
 |---|---|---|---|
 | `XcmPaymentApi` | `query_xcm_weight` | Weighing every XCM the chain executes | Must weigh all XCM v5 instructions listed below. Must not return `Unimplemented` or a `MAX` weight. |
-| `XcmPaymentApi` | `query_weight_to_asset_fee` | Converting weight to a fee | Must price **DOT** and **Ether**, plus the **native token** if it is offered as a fee asset. Queried with a `V4` asset ID, then retried with `V5`. |
+| `XcmPaymentApi` | `query_weight_to_asset_fee` | Converting weight to a fee | Must price **DOT**. Ether and the **native token** only if they are offered as fee assets (see [Fee assets](#fee-assets)). Queried with a `V4` asset ID, then retried with `V5`. |
 | `DryRunApi` | `dry_run_call`, `dry_run_xcm` | Validation before signing | Strongly recommended. Without it, validation reports `DryRunNotSupportedOnDestination` and cannot confirm success. |
 | `TransactionPaymentApi` | `query_info` | Source execution fee (`paymentInfo`) | Required for Polkadot → Ethereum. |
 | RPC | `system_accountNextIndex`, `system_properties`, `system_chain` | Nonce and chain properties | Standard. |
@@ -36,9 +36,24 @@ Locations below are relative to the parachain unless stated otherwise.
 
 - **XCM v5 executor.** The negotiated XCM version with Asset Hub must be 5 in both directions (`polkadotXcm.supportedVersion`).
 - **`AliasOrigin` must be weighed below `MAX`.** The registry builder probes this with `query_xcm_weight([AliasOrigin(..)])` and sets `supportsAliasOrigin` from it.
-- **Ether as a fee asset.** `query_weight_to_asset_fee(weight, Ether)` must succeed (the registry's `hasEthBalance`), and the trader must accept Ether in `PayFees` and `BuyExecution`.
 - **Asset Hub is the trusted reserve for DOT, Ether and every ERC-20** (`IsReserve`), with those assets held by the chain's sovereign account on Asset Hub.
 - **Open HRMP channels with Asset Hub in both directions.**
+
+### Fee assets
+
+Ether is only strictly needed as a fee on Asset Hub and beyond: Bridge Hub takes the Ethereum execution fee (relayer reward) in Ether, and the user pays Ether on Ethereum for Ethereum → Polkadot. Asset Hub can buy or sell Ether in the same message with `ExchangeAsset` against its asset-conversion pools, so **the parachain does not have to accept Ether as a fee asset**:
+
+| Direction | Default fee on the parachain | Without Ether fee support |
+|---|---|---|
+| Ethereum → parachain | Ether (`PayFees(Ether)`) | `feeAsset = DOT`: Asset Hub swaps Ether → DOT and the parachain is paid in DOT. Leftover Ether is deposited to the beneficiary on Asset Hub. |
+| Parachain → Ethereum | DOT pays local and Asset Hub fees; Ether for Ethereum is withdrawn from the user | `feeTokenLocation = DOT`: Asset Hub swaps DOT → Ether. `feeTokenLocation = native`: the native token is teleported and swapped native → DOT → Ether on Asset Hub. |
+
+Accepting Ether as a fee (`query_weight_to_asset_fee(weight, Ether)` succeeds, recorded as `hasEthBalance` in the registry) is a convenience, not a requirement. Swaps need:
+
+- a DOT/Ether pool on Asset Hub with enough liquidity, plus a native/DOT pool for the native-fee option;
+- the SDK to over-provision the input (the DOT → Ether swap is exact-out, `maximal: false`). Surplus is refunded on Asset Hub, not lost.
+
+Sending Ether or WETH *as the token* still requires Ether to be registered on the chain (see Assets below); only its use as a fee is optional.
 
 ### Assets
 
@@ -69,7 +84,7 @@ SetTopic(message id)
 ### Requirements
 
 - **Barrier.** `AllowTopLevelPaidExecutionFrom` must allow Asset Hub. The leading `ReserveAssetDeposited` holds one asset, below the `MAX_ASSETS_FOR_BUY_EXECUTION` limit of 2, and is followed by `PayFees`.
-- **Trader.** Must accept Ether in `PayFees`, or DOT if the DOT-fee option is offered.
+- **Trader.** Must accept the fee asset in `PayFees`: Ether for the default option, DOT for the DOT-fee option. A chain that cannot price Ether is usable with the DOT-fee option only (see [Fee assets](#fee-assets)).
 - **Reserves and teleports:**
   - ERC-20 and Ether: Asset Hub must be accepted as their reserve.
   - A PNA native to this chain arrives as `ReceiveTeleportedAsset` from Asset Hub, so Asset Hub must be a trusted teleporter for that asset.
@@ -110,7 +125,7 @@ SetTopic(message id)
 
 The fee-asset options change this program:
 - **DOT-as-fee** (`feeTokenLocation = DOT`): Ether is bought on Asset Hub with `ExchangeAsset`, so the chain never withdraws Ether.
-- **Native-as-fee:** the chain's native token is teleported to Asset Hub and swapped there.
+- **Native-as-fee** (`feeTokenLocation = native`): the chain's native token is teleported to Asset Hub and swapped native → DOT → Ether there. Needs a native/DOT pool on Asset Hub.
 
 ### Requirements
 
@@ -125,7 +140,7 @@ The fee-asset options change this program:
   - The result must contain DOT (`{ parents: 1, Here }`), or the native token when it is the fee asset.
   - A result that contains neither is treated as 0 with a warning. `Unimplemented` aborts the quote.
 - **Account location.** The user's location on Asset Hub, `Parachain(id)/AccountId32` or `AccountKey20`, is a child of the chain's own location. Asset Hub's `AliasChildLocation` therefore accepts the alias without governance action. Bridge Hub derives the Ethereum agent from that same origin.
-- **Funded accounts.** The user needs DOT for all Polkadot-side fees, Ether for Ethereum execution plus any service fee, and the token itself. The chain's sovereign account on Asset Hub must hold matching DOT, Ether and ERC-20 reserves.
+- **Funded accounts.** The user needs the token itself and the fee asset: DOT for Polkadot-side fees plus Ether for Ethereum execution and any service fee (default), or only DOT or only the native token when Asset Hub swaps for the Ether. The chain's sovereign account on Asset Hub must hold matching DOT, Ether and ERC-20 reserves.
 
 ### SDK calls against the parachain
 
@@ -166,9 +181,9 @@ These are changes on the Snowbridge side, but each chain needs them:
   | Direction | Required features |
   |---|---|
   | Ethereum → parachain on V2 | `hasXcmPaymentApi`, `xcmVersion === "v5"`, and `supportsV2` or `supportsV2FromEthereum` |
-  | Parachain → Ethereum on V2 | the above, plus `hasEthBalance` and `supportsAliasOrigin` |
+  | Parachain → Ethereum on V2 | the above, plus `supportsAliasOrigin` |
 
-  `hasDryRunApi` and `hasDotBalance` select validation behaviour and the fee path.
+  `hasDryRunApi` and `hasDotBalance` select validation behaviour and the fee path. `hasEthBalance` only records whether the chain accepts Ether as a fee; it does not gate V2.
 - **dApp:** token and chain icons at `public/images/<symbol>.png` and `public/images/polkadot_<id>.png`. The dApp reads `features.supportsV2` to choose V2 fee options for parachain → Ethereum.
 
 ## Enabling
@@ -187,7 +202,7 @@ Every requirement above can be checked against a live chain without signing anyt
 
 1. `polkadotXcm.supportedVersion` on the chain and on Asset Hub shows v5 for each other.
 2. `query_xcm_weight` on single-instruction v5 programs (`AliasOrigin`, `PayFees`, `InitiateTransfer`, `SetHints`) returns finite weights.
-3. `query_weight_to_asset_fee` succeeds for DOT and Ether.
+3. `query_weight_to_asset_fee` succeeds for DOT, and for Ether and the native token if they are offered as fee assets.
 4. `query_delivery_fees(Asset Hub, ..)` returns `Ok` with a DOT asset.
 5. `dry_run_call(Signed(user), polkadotXcm.execute(<program above>))` returns `Ok`, not `Filtered` and not a runtime panic, for each asset type (Ether, ERC-20, native PNA).
 6. Feed the forwarded XCM into `dry_run_xcm` on Asset Hub, with origin the parachain, and then on Bridge Hub, with origin Asset Hub. Bridge Hub must emit `ethereumOutboundQueueV2.MessageQueued` with the expected `UnlockNativeToken` or `MintForeignToken` command.
@@ -199,6 +214,7 @@ Every requirement above can be checked against a live chain without signing anyt
 |---|---|
 | `polkadotXcm.Filtered` from `execute` | `XcmExecuteFilter` does not allow user programs |
 | Quote fails with "Can not query XCM Weight" on parachain → Ethereum | `query_delivery_fees` returns `Unimplemented` (the SDK reuses the weight error message) |
+| `couldNotSwap` fee error | No Asset Hub pool (or not enough liquidity) for the DOT → Ether or native → DOT swap used by the DOT- or native-fee option |
 | `UntrustedReserveLocation` on Asset Hub, Ethereum → parachain | A parachain-native PNA was sent as a reserve transfer; it must be teleported |
 | `AliasOriginExpected` on Bridge Hub | The program reached Asset Hub without an origin (for example, sent via `transferAssetsUsingTypeAndThen`) |
 | Runtime panic (`wasm unreachable`) when the native asset is in the leading `WithdrawAsset` | Chain-specific barrier, filter or transactor code that cannot handle its native asset there; the chain must fix it |
