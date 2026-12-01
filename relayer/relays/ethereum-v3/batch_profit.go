@@ -119,6 +119,9 @@ func (r *Relay) selectProfitableBatch(ctx context.Context, calls []batchCall) ([
 		priced = append(priced, c)
 	}
 	calls = priced
+	if _, _, n := v2BatchTotals(calls); n == 0 {
+		calls = filterV1Piggybacks(calls, false)
+	}
 
 	var fee *big.Int
 	for pass := 0; pass < maxBatchDryRunPasses; pass++ {

@@ -187,8 +187,8 @@ The execution and parachain relays screen addresses via TRM Labs' free Sanctions
 (`POST https://api.trmlabs.com/public/v1/sanctions/screening`), with a cache for clean
 results (default TTL 7d) and sanctioned hits that never expire. When `ofac.cache-path`
 is set, the cache (and any TRM 429 cooldown) is stored in SQLite and can be shared
-across processes via a volume. On TRM 429 / during cooldown, OFAC is skipped for
-uncached addresses so delivery is not stalled (cached sanctioned hits still block).
+across processes via a volume. On TRM 429 / during cooldown, TRM requests are paused
+and uncached addresses fail closed (cached entries continue to be served).
 
 - **Mainnet**: Enable with `OFAC_ENABLED=true`. `TRM_API_KEY` is optional (raises rate limits).
 - **Testnets**: Disabled by default

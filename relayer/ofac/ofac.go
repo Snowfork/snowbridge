@@ -38,6 +38,25 @@ type Config struct {
 	CachePath string
 }
 
+type Stats struct {
+	MemHits       uint64
+	StoreHits     uint64
+	Misses        uint64
+	CooldownSkips uint64
+}
+
+func (s Stats) Total() uint64 {
+	return s.MemHits + s.StoreHits + s.Misses + s.CooldownSkips
+}
+
+func (s Stats) HitRate() float64 {
+	total := s.Total()
+	if total == 0 {
+		return 0
+	}
+	return float64(s.MemHits+s.StoreHits) / float64(total)
+}
+
 type OFAC struct {
 	enabled  bool
 	apiKey   string
@@ -50,6 +69,7 @@ type OFAC struct {
 	mu            sync.Mutex
 	cache         map[string]cacheEntry
 	cooldownUntil time.Time // no TRM calls until this instant (429)
+	stats         Stats
 }
 
 type cacheEntry struct {
@@ -112,6 +132,35 @@ func (o *OFAC) Close() {
 	st.close()
 }
 
+func (o *OFAC) Stats() Stats {
+	if o == nil {
+		return Stats{}
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.stats
+}
+
+func (o *OFAC) recordStats(memHits, storeHits, misses, cooldownSkips uint64) {
+	o.mu.Lock()
+	o.stats.MemHits += memHits
+	o.stats.StoreHits += storeHits
+	o.stats.Misses += misses
+	o.stats.CooldownSkips += cooldownSkips
+	s := o.stats
+	o.mu.Unlock()
+
+	log.WithFields(log.Fields{
+		"memHits":       memHits,
+		"storeHits":     storeHits,
+		"misses":        misses,
+		"cooldownSkips": cooldownSkips,
+		"totalHits":     s.MemHits + s.StoreHits,
+		"totalLookups":  s.Total(),
+		"hitRate":       fmt.Sprintf("%.1f%%", s.HitRate()*100),
+	}).Info("OFAC cache stats")
+}
+
 // IsBanned reports whether source or any destination is sanctioned.
 // On provider errors it returns (true, err) so callers fail closed.
 func (o *OFAC) IsBanned(source string, destinations []string) (bool, error) {
@@ -155,6 +204,7 @@ func (o *OFAC) screen(addresses []string) (map[string]bool, error) {
 	var missing []string
 	seen := make(map[string]struct{}, len(addresses))
 
+	var memHits, storeHits uint64
 	now := o.now()
 	o.mu.Lock()
 	st := o.store
@@ -166,6 +216,7 @@ func (o *OFAC) screen(addresses []string) (map[string]bool, error) {
 		seen[key] = struct{}{}
 		if entry, ok := o.cache[key]; ok && (entry.expiresAt.IsZero() || now.Before(entry.expiresAt)) {
 			out[key] = entry.banned
+			memHits++
 			continue
 		}
 		missing = append(missing, addr)
@@ -188,6 +239,7 @@ func (o *OFAC) screen(addresses []string) (map[string]bool, error) {
 				if entry, ok := stored[key]; ok {
 					o.cache[key] = entry
 					out[key] = entry.banned
+					storeHits++
 					continue
 				}
 				stillMissing = append(stillMissing, addr)
@@ -198,39 +250,34 @@ func (o *OFAC) screen(addresses []string) (map[string]bool, error) {
 	}
 
 	if len(missing) == 0 {
+		o.recordStats(memHits, storeHits, 0, 0)
 		return out, nil
 	}
 
 	o.mu.Lock()
 	until := o.cooldownUntil
 	o.mu.Unlock()
-	if !until.IsZero() && now.Before(until) {
-		// Skip OFAC for uncached addresses during cooldown so delivery is not stalled.
-		log.WithFields(log.Fields{
-			"addresses": missing,
-			"until":     until.UTC().Format(time.RFC3339),
-		}).Warn("OFAC rate-limit cooldown active; skipping OFAC check")
-		for _, addr := range missing {
-			out[normalizeAddress(addr)] = false
+	if st != nil && (until.IsZero() || !now.Before(until)) {
+		if storedUntil, err := st.getCooldownUntil(); err != nil {
+			log.WithError(err).Warn("OFAC persistent cooldown read failed")
+		} else if storedUntil.After(until) {
+			o.mu.Lock()
+			if storedUntil.After(o.cooldownUntil) {
+				o.cooldownUntil = storedUntil
+			}
+			until = o.cooldownUntil
+			o.mu.Unlock()
 		}
-		return out, nil
+	}
+	if !until.IsZero() && now.Before(until) {
+		o.recordStats(memHits, storeHits, 0, uint64(len(missing)))
+		return nil, fmt.Errorf("TRM sanctions API rate-limited until %s", until.UTC().Format(time.RFC3339))
 	}
 
+	misses := uint64(len(missing))
 	fetched, err := o.fetch(missing)
 	if err != nil {
-		o.mu.Lock()
-		until = o.cooldownUntil
-		o.mu.Unlock()
-		if !until.IsZero() && o.now().Before(until) {
-			log.WithError(err).WithFields(log.Fields{
-				"addresses": missing,
-				"until":     until.UTC().Format(time.RFC3339),
-			}).Warn("OFAC rate-limited; skipping OFAC check")
-			for _, addr := range missing {
-				out[normalizeAddress(addr)] = false
-			}
-			return out, nil
-		}
+		o.recordStats(memHits, storeHits, misses, 0)
 		return nil, err
 	}
 
@@ -254,6 +301,7 @@ func (o *OFAC) screen(addresses []string) (map[string]bool, error) {
 		}
 	}
 
+	o.recordStats(memHits, storeHits, misses, 0)
 	return out, nil
 }
 

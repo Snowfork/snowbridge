@@ -1,6 +1,7 @@
 package executionV3
 
 import (
+	"context"
 	"math/big"
 	"testing"
 
@@ -158,4 +159,12 @@ func TestMustSplitBeaconFromV1Only(t *testing.T) {
 	assert.Equal(t, "EthereumInboundQueue.submit", rest[0].name)
 	assert.False(t, batchHasV2(rest))
 	assert.True(t, batchHasV1(rest))
+}
+
+func TestSelectProfitableBatchSkipsDryRunForFreshV1Only(t *testing.T) {
+	// writer is nil so invoking dryRunBatch would panic.
+	r := &Relay{gasEstimator: gasestimator.New(gasestimator.Config{Enabled: true})}
+	kept, err := r.selectProfitableBatch(context.Background(), []batchCall{v1(7, false)})
+	require.NoError(t, err)
+	assert.Empty(t, kept)
 }

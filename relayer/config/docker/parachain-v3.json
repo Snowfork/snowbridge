@@ -31,7 +31,8 @@
   "ofac": {
     "enabled": ${OFAC_ENABLED},
     "apiKey": "${TRM_API_KEY}",
-    "cache-path": "${OFAC_CACHE_PATH}"
+    "cache-path": "${OFAC_CACHE_PATH}",
+    "cache-ttl-secs": ${OFAC_CACHE_TTL_SECS}
   },
   "fetch-interval": ${FETCH_INTERVAL},
   "ignoreNonces": ${PARACHAIN_V3_IGNORE_NONCES},
