@@ -22,7 +22,6 @@ import (
 	"github.com/snowfork/snowbridge/relayer/chain/relaychain"
 	"github.com/snowfork/snowbridge/relayer/contracts"
 	contractsv1 "github.com/snowfork/snowbridge/relayer/contracts/v1"
-	"github.com/snowfork/snowbridge/relayer/crypto/merkle"
 	"github.com/snowfork/snowbridge/relayer/ofac"
 	"github.com/snowfork/snowbridge/relayer/relays/error_tracking"
 )
@@ -522,81 +521,94 @@ func (s *Scanner) filterTasks(
 			continue
 		}
 
-		var messagesWithFee []OutboundQueueMessageWithFee
 		raw, err := s.paraConn.API().RPC.State.GetStorageRaw(messagesKey, blockHash)
 		if err != nil {
 			return nil, fmt.Errorf("fetch committed messages for block %v: %w", blockHash.Hex(), err)
 		}
-		decoder := scale.NewDecoder(bytes.NewReader(*raw))
-		n, err := decoder.DecodeUintCompact()
+		if raw == nil {
+			return nil, fmt.Errorf("no committed messages in block %d for nonce %d", currentBlockNumber, nonce)
+		}
+		// A block can commit several messages, but each pending order is for
+		// exactly one nonce. Only that nonce's message belongs in this task;
+		// its siblings have their own orders (or are relayed / ignored / dead).
+		index, m, err := findOrderMessage(*raw, nonce)
 		if err != nil {
-			return nil, fmt.Errorf("decode message length error: %w", err)
+			return nil, fmt.Errorf("block %d: %w", currentBlockNumber, err)
 		}
-		skipOrder := false
-		for i := uint64(0); i < n.Uint64(); i++ {
-			m := OutboundQueueMessage{}
-			err = decoder.Decode(&m)
-			if err != nil {
-				return nil, fmt.Errorf("decode message error: %w", err)
-			}
-			isBanned, err := s.IsBanned(m)
-			if err != nil {
-				// Fail closed for this order without killing the process (matches ethereum-v3).
-				log.WithError(err).WithField("nonce", uint64(m.Nonce)).
-					Warn("OFAC check failed; skipping order this round")
-				skipOrder = true
-				break
-			}
-			if isBanned {
-				log.WithField("nonce", uint64(m.Nonce)).
-					Warn("banned address found; dropping order")
-				skipOrder = true
-				break
-			}
-			if isBlockedV2Origin(m.Origin) {
-				log.WithField("nonce", uint64(m.Nonce)).
-					Fatal(fmt.Sprintf("blocked Asset Hub root origin %s found", blockedV2OriginHex))
-			}
-			var messageWithFee OutboundQueueMessageWithFee
-			messageWithFee.OriginalMessage = m
-			messageWithFee.Fee = order.Fee
-			messagesWithFee = append(messagesWithFee, messageWithFee)
-		}
-		if skipOrder {
+
+		isBanned, err := s.IsBanned(m)
+		if err != nil {
+			// Fail closed for this order without killing the process (matches ethereum-v3).
+			log.WithError(err).WithField("nonce", nonce).
+				Warn("OFAC check failed; skipping order this round")
 			continue
 		}
-
-		var messageLeaves []types.H256
-		messageLeavesKey, err := types.CreateStorageKey(s.paraConn.Metadata(), "EthereumOutboundQueueV2", "MessageLeaves", nil, nil)
-		if err != nil {
-			return nil, fmt.Errorf("create storage key: %w", err)
+		if isBanned {
+			log.WithField("nonce", nonce).
+				Warn("banned address found; dropping order")
+			continue
 		}
-		_, err = s.paraConn.API().RPC.State.GetStorage(messageLeavesKey, &messageLeaves, blockHash)
-		if err != nil {
-			return nil, fmt.Errorf("fetch message leaves for block %v: %w", blockHash.Hex(), err)
-		}
-
-		result, err := buildOutboundQueueProofs(
-			*commitmentHash,
-			messagesWithFee,
-			messageLeaves,
-		)
-		if err != nil {
-			return nil, err
+		if isBlockedV2Origin(m.Origin) {
+			log.WithField("nonce", nonce).
+				Fatal(fmt.Sprintf("blocked Asset Hub root origin %s found", blockedV2OriginHex))
 		}
 
-		if len(result.proofs) > 0 {
-			task := Task{
-				Header:        header,
-				MessageProofs: &result.proofs,
-				ProofInput:    nil,
-				ProofOutput:   nil,
-			}
-			tasks = append(tasks, &task)
+		proof, err := fetchMerkleProof(s.paraConn.API(), blockHash, "OutboundQueueV2Api_prove_message", index)
+		if err != nil {
+			return nil, fmt.Errorf("fetch v2 message proof for block %v index %d: %w", blockHash.Hex(), index, err)
 		}
+		if proof.Root != *commitmentHash {
+			return nil, fmt.Errorf(
+				"outbound queue merkle root '%v' doesn't match digest item's commitment hash '%v'",
+				proof.Root,
+				*commitmentHash,
+			)
+		}
+		proofs := []MessageProof{{
+			Message: OutboundQueueMessageWithFee{OriginalMessage: m, Fee: order.Fee},
+			Proof:   proof,
+		}}
+
+		tasks = append(tasks, &Task{
+			Header:        header,
+			MessageProofs: &proofs,
+		})
 	}
 
 	return tasks, nil
+}
+
+// findOrderMessage decodes the SCALE-encoded EthereumOutboundQueueV2.Messages
+// storage value and returns the message with the given nonce together with its
+// position in the list, which is the leaf index for
+// OutboundQueueV2Api_prove_message. Every entry is decoded because the decoder
+// is sequential. Exactly one entry must match.
+func findOrderMessage(raw []byte, nonce uint64) (uint64, OutboundQueueMessage, error) {
+	decoder := scale.NewDecoder(bytes.NewReader(raw))
+	n, err := decoder.DecodeUintCompact()
+	if err != nil {
+		return 0, OutboundQueueMessage{}, fmt.Errorf("decode message length: %w", err)
+	}
+	var (
+		index   uint64
+		found   OutboundQueueMessage
+		matches int
+	)
+	for i := uint64(0); i < n.Uint64(); i++ {
+		var m OutboundQueueMessage
+		if err := decoder.Decode(&m); err != nil {
+			return 0, OutboundQueueMessage{}, fmt.Errorf("decode message %d: %w", i, err)
+		}
+		if uint64(m.Nonce) != nonce {
+			continue
+		}
+		index, found = i, m
+		matches++
+	}
+	if matches != 1 {
+		return 0, OutboundQueueMessage{}, fmt.Errorf("nonce %d: expected 1 committed message, found %d (of %d)", nonce, matches, n.Uint64())
+	}
+	return index, found, nil
 }
 
 // For each task, gatherProofInputs will search to find the relay chain block
@@ -742,38 +754,51 @@ func (s *Scanner) isV1NonceRelayed(ctx context.Context, channelID [32]byte, nonc
 	return ethInboundNonce >= nonce, nil
 }
 
+func fetchMerkleProof(
+	api *gsrpc.SubstrateAPI,
+	blockHash types.Hash,
+	rpcMethod string,
+	messageIndex uint64,
+) (MerkleProof, error) {
+	var proofHex string
+
+	params, err := types.EncodeToHexString(messageIndex)
+	if err != nil {
+		return MerkleProof{}, fmt.Errorf("encode params: %w", err)
+	}
+
+	err = api.Client.Call(&proofHex, "state_call", rpcMethod, params, blockHash.Hex())
+	if err != nil {
+		return MerkleProof{}, fmt.Errorf("call RPC %s(%v, %v): %w", rpcMethod, messageIndex, blockHash, err)
+	}
+
+	var optionRawMerkleProof OptionRawMerkleProof
+	err = types.DecodeFromHexString(proofHex, &optionRawMerkleProof)
+	if err != nil {
+		return MerkleProof{}, fmt.Errorf("decode merkle proof: %w", err)
+	}
+	if !optionRawMerkleProof.HasValue {
+		return MerkleProof{}, fmt.Errorf("retrieve proof failed")
+	}
+
+	proof, err := NewMerkleProof(optionRawMerkleProof.Value)
+	if err != nil {
+		return MerkleProof{}, fmt.Errorf("decode merkle proof: %w", err)
+	}
+
+	return proof, nil
+}
+
 func fetchV1MessageProof(
 	api *gsrpc.SubstrateAPI,
 	blockHash types.Hash,
 	messageIndex uint64,
 	message V1OutboundQueueMessage,
 ) (V1MessageProof, error) {
-	var proofHex string
-
-	params, err := types.EncodeToHexString(messageIndex)
+	proof, err := fetchMerkleProof(api, blockHash, "OutboundQueueApi_prove_message", messageIndex)
 	if err != nil {
-		return V1MessageProof{}, fmt.Errorf("encode params: %w", err)
+		return V1MessageProof{}, err
 	}
-
-	err = api.Client.Call(&proofHex, "state_call", "OutboundQueueApi_prove_message", params, blockHash.Hex())
-	if err != nil {
-		return V1MessageProof{}, fmt.Errorf("call RPC OutboundQueueApi_prove_message(%v, %v): %w", messageIndex, blockHash, err)
-	}
-
-	var optionRawMerkleProof OptionRawMerkleProof
-	err = types.DecodeFromHexString(proofHex, &optionRawMerkleProof)
-	if err != nil {
-		return V1MessageProof{}, fmt.Errorf("decode merkle proof: %w", err)
-	}
-	if !optionRawMerkleProof.HasValue {
-		return V1MessageProof{}, fmt.Errorf("retrieve v1 proof failed")
-	}
-
-	proof, err := NewMerkleProof(optionRawMerkleProof.Value)
-	if err != nil {
-		return V1MessageProof{}, fmt.Errorf("decode merkle proof: %w", err)
-	}
-
 	return V1MessageProof{Message: message, Proof: proof}, nil
 }
 
@@ -852,69 +877,4 @@ func GetDestinations(message OutboundQueueMessage) ([]string, error) {
 	}
 
 	return destinations, nil
-}
-
-func buildOutboundQueueProofs(
-	commitmentHash types.H256,
-	messages []OutboundQueueMessageWithFee,
-	messageLeaves []types.H256,
-) (*struct {
-	proofs []MessageProof
-}, error) {
-
-	Keccak256Contents := []merkle.Content{}
-	for _, leaf := range messageLeaves {
-		var content merkle.Keccak256Content
-		copy(content.X[:], leaf[:])
-		Keccak256Contents = append(Keccak256Contents, content)
-	}
-
-	tree, err := merkle.NewTree2(Keccak256Contents)
-	if err != nil {
-		return nil, err
-	}
-	root := tree.Root.Hash
-	if !bytes.Equal(root, commitmentHash[:]) {
-		return nil, fmt.Errorf(
-			"outbound queue computed merkle root '%v' doesn't match digest item's commitment hash '%v'",
-			root,
-			commitmentHash,
-		)
-	}
-
-	proofs := []MessageProof{}
-
-	for i := len(messages) - 1; i >= 0; i-- {
-		message := messages[i]
-		messageLeaf := messageLeaves[i]
-
-		var content merkle.Keccak256Content
-		copy(content.X[:], messageLeaf[:])
-
-		messagePath, _, err := tree.MerklePath(content)
-		if err != nil {
-			return nil, fmt.Errorf("get merkle path: %w", err)
-		}
-
-		byteArrayProof := make([][32]byte, len(messagePath))
-		for i := 0; i < len(messagePath); i++ {
-			byteArrayProof[i] = ([32]byte)(messagePath[i])
-		}
-
-		proof := MerkleProof{
-			Root:        commitmentHash,
-			InnerHashes: byteArrayProof,
-		}
-
-		messageProof := MessageProof{Message: message, Proof: proof}
-
-		// Collect these commitments
-		proofs = append(proofs, messageProof)
-	}
-
-	return &struct {
-		proofs []MessageProof
-	}{
-		proofs: proofs,
-	}, nil
 }

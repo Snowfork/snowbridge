@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -161,12 +162,59 @@ func TestIsBannedPartialResponseFailClosed(t *testing.T) {
 	}
 }
 
-func TestIsBannedRetriesTransientHTTP(t *testing.T) {
+func TestIsBannedRateLimitCooldown(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := calls.Add(1)
+		if n == 1 {
+			w.Header().Set("Retry-After", "120")
+			http.Error(w, `Number of requests exceeded limit. Wait 120 second(s) and try again.`, http.StatusTooManyRequests)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`[{"address":"0xabc","isSanctioned":false}]`))
+	}))
+	defer srv.Close()
+
+	now := time.Unix(1_700_000_000, 0)
+	o := New(Config{Enabled: true})
+	o.endpoint = srv.URL
+	o.client = srv.Client()
+	o.now = func() time.Time { return now }
+
+	banned, err := o.IsBanned("0xabc", nil)
+	if err == nil || !banned {
+		t.Fatalf("want fail-closed on 429, got banned=%v err=%v", banned, err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("429 must not immediate-retry, calls=%d want 1", calls.Load())
+	}
+
+	banned, err = o.IsBanned("0xabc", nil)
+	if err == nil || !banned {
+		t.Fatalf("want fail-closed during cooldown, got banned=%v err=%v", banned, err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("cooldown must skip network, calls=%d want 1", calls.Load())
+	}
+
+	now = now.Add(2*time.Minute + time.Second)
+	banned, err = o.IsBanned("0xabc", nil)
+	if err != nil || banned {
+		t.Fatalf("after cooldown: banned=%v err=%v", banned, err)
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("calls=%d want 2 after cooldown", calls.Load())
+	}
+}
+
+func TestIsBannedRetriesServerError(t *testing.T) {
 	var calls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		n := calls.Add(1)
 		if n < 3 {
-			http.Error(w, "slow down", http.StatusTooManyRequests)
+			http.Error(w, "upstream", http.StatusBadGateway)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -185,5 +233,243 @@ func TestIsBannedRetriesTransientHTTP(t *testing.T) {
 	}
 	if calls.Load() != 3 {
 		t.Fatalf("calls=%d want 3", calls.Load())
+	}
+}
+
+func TestParseWaitDuration(t *testing.T) {
+	d, ok := parseWaitDuration([]byte(`Wait 86400 second(s) and try again.`))
+	if !ok || d != 24*time.Hour {
+		t.Fatalf("got %v ok=%v", d, ok)
+	}
+	if _, ok := parseWaitDuration([]byte(`no wait here`)); ok {
+		t.Fatal("expected miss")
+	}
+}
+
+func TestPersistentCacheSurvivesRestart(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`[
+			{"address":"0xbad","isSanctioned":true},
+			{"address":"0xgood","isSanctioned":false}
+		]`))
+	}))
+	defer srv.Close()
+
+	path := filepath.Join(t.TempDir(), "ofac.db")
+	o1 := New(Config{Enabled: true, CacheTTL: time.Hour, CachePath: path})
+	o1.endpoint = srv.URL
+	o1.client = srv.Client()
+	defer o1.Close()
+
+	banned, err := o1.IsBanned("0xBAD", []string{"0xGood"})
+	if err != nil || !banned {
+		t.Fatalf("first screen: banned=%v err=%v", banned, err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("calls=%d want 1", calls.Load())
+	}
+	o1.Close()
+
+	o2 := New(Config{Enabled: true, CacheTTL: time.Hour, CachePath: path})
+	o2.endpoint = srv.URL
+	o2.client = srv.Client()
+	defer o2.Close()
+
+	banned, err = o2.IsBanned("0xbad", []string{"0xgood"})
+	if err != nil || !banned {
+		t.Fatalf("after restart: banned=%v err=%v", banned, err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("persistent cache should skip network, calls=%d", calls.Load())
+	}
+}
+
+func TestPersistentSanctionedNeverExpires(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`[{"address":"0xbad","isSanctioned":true}]`))
+	}))
+	defer srv.Close()
+
+	path := filepath.Join(t.TempDir(), "ofac.db")
+	now := time.Unix(1_700_000_000, 0)
+	o := New(Config{Enabled: true, CacheTTL: time.Minute, CachePath: path})
+	o.endpoint = srv.URL
+	o.client = srv.Client()
+	o.now = func() time.Time { return now }
+	defer o.Close()
+
+	if _, err := o.IsBanned("0xbad", nil); err != nil {
+		t.Fatal(err)
+	}
+	o.Close()
+
+	now = now.Add(365 * 24 * time.Hour)
+	o2 := New(Config{Enabled: true, CacheTTL: time.Minute, CachePath: path})
+	o2.endpoint = srv.URL
+	o2.client = srv.Client()
+	o2.now = func() time.Time { return now }
+	defer o2.Close()
+
+	banned, err := o2.IsBanned("0xbad", nil)
+	if err != nil || !banned {
+		t.Fatalf("sanctioned must not expire: banned=%v err=%v", banned, err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("calls=%d want 1", calls.Load())
+	}
+}
+
+func TestPersistentCooldownSurvivesRestart(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Retry-After", "120")
+		http.Error(w, `Wait 120 second(s)`, http.StatusTooManyRequests)
+	}))
+	defer srv.Close()
+
+	path := filepath.Join(t.TempDir(), "ofac.db")
+	now := time.Unix(1_700_000_000, 0)
+	o1 := New(Config{Enabled: true, CachePath: path})
+	o1.endpoint = srv.URL
+	o1.client = srv.Client()
+	o1.now = func() time.Time { return now }
+	defer o1.Close()
+
+	banned, err := o1.IsBanned("0xabc", nil)
+	if err == nil || !banned {
+		t.Fatalf("want fail-closed on 429, got banned=%v err=%v", banned, err)
+	}
+	o1.Close()
+
+	o2 := New(Config{Enabled: true, CachePath: path})
+	o2.endpoint = srv.URL
+	o2.client = srv.Client()
+	o2.now = func() time.Time { return now }
+	defer o2.Close()
+
+	banned, err = o2.IsBanned("0xabc", nil)
+	if err == nil || !banned {
+		t.Fatalf("want fail-closed from restored cooldown, got banned=%v err=%v", banned, err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("restored cooldown must skip network, calls=%d", calls.Load())
+	}
+}
+
+func TestCacheStatsHitRate(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`[
+			{"address":"0xaaa","isSanctioned":false},
+			{"address":"0xbbb","isSanctioned":false}
+		]`))
+	}))
+	defer srv.Close()
+
+	path := filepath.Join(t.TempDir(), "ofac.db")
+	o1 := New(Config{Enabled: true, CacheTTL: time.Hour, CachePath: path})
+	o1.endpoint = srv.URL
+	o1.client = srv.Client()
+	defer o1.Close()
+
+	if _, err := o1.IsBanned("0xaaa", []string{"0xbbb"}); err != nil {
+		t.Fatal(err)
+	}
+	s := o1.Stats()
+	if s.MemHits != 0 || s.StoreHits != 0 || s.Misses != 2 || s.HitRate() != 0 {
+		t.Fatalf("after cold lookup: got %+v rate=%v", s, s.HitRate())
+	}
+
+	if _, err := o1.IsBanned("0xaaa", []string{"0xbbb"}); err != nil {
+		t.Fatal(err)
+	}
+	s = o1.Stats()
+	if s.MemHits != 2 || s.StoreHits != 0 || s.Misses != 2 || s.HitRate() != 0.5 {
+		t.Fatalf("after mem hit: got %+v rate=%v", s, s.HitRate())
+	}
+	o1.Close()
+
+	o2 := New(Config{Enabled: true, CacheTTL: time.Hour, CachePath: path})
+	o2.endpoint = srv.URL
+	o2.client = srv.Client()
+	defer o2.Close()
+
+	if _, err := o2.IsBanned("0xaaa", []string{"0xbbb"}); err != nil {
+		t.Fatal(err)
+	}
+	s = o2.Stats()
+	if s.MemHits != 0 || s.StoreHits != 2 || s.Misses != 0 || s.HitRate() != 1 {
+		t.Fatalf("after sqlite hit: got %+v rate=%v", s, s.HitRate())
+	}
+}
+
+func TestCacheStatsCooldownSkip(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "120")
+		http.Error(w, `Wait 120 second(s)`, http.StatusTooManyRequests)
+	}))
+	defer srv.Close()
+
+	now := time.Unix(1_700_000_000, 0)
+	o := New(Config{Enabled: true})
+	o.endpoint = srv.URL
+	o.client = srv.Client()
+	o.now = func() time.Time { return now }
+
+	if banned, err := o.IsBanned("0xabc", nil); err == nil || !banned {
+		t.Fatalf("want fail-closed on 429, got banned=%v err=%v", banned, err)
+	}
+	if banned, err := o.IsBanned("0xabc", nil); err == nil || !banned {
+		t.Fatalf("want fail-closed during cooldown, got banned=%v err=%v", banned, err)
+	}
+	s := o.Stats()
+	if s.Misses != 1 || s.CooldownSkips != 1 || s.Total() != 2 || s.HitRate() != 0 {
+		t.Fatalf("got %+v rate=%v", s, s.HitRate())
+	}
+}
+
+func TestCrossProcessCooldownSharedViaSQLite(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Retry-After", "120")
+		http.Error(w, `Wait 120 second(s)`, http.StatusTooManyRequests)
+	}))
+	defer srv.Close()
+
+	path := filepath.Join(t.TempDir(), "ofac.db")
+	now := time.Unix(1_700_000_000, 0)
+
+	// Both processes start before either sees a 429.
+	o1 := New(Config{Enabled: true, CachePath: path})
+	o1.endpoint = srv.URL
+	o1.client = srv.Client()
+	o1.now = func() time.Time { return now }
+	defer o1.Close()
+
+	o2 := New(Config{Enabled: true, CachePath: path})
+	o2.endpoint = srv.URL
+	o2.client = srv.Client()
+	o2.now = func() time.Time { return now }
+	defer o2.Close()
+
+	if banned, err := o1.IsBanned("0xabc", nil); err == nil || !banned {
+		t.Fatalf("o1 want fail-closed on 429, got banned=%v err=%v", banned, err)
+	}
+	if banned, err := o2.IsBanned("0xdef", nil); err == nil || !banned {
+		t.Fatalf("o2 want fail-closed from shared cooldown, got banned=%v err=%v", banned, err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("shared SQLite cooldown must skip sibling TRM call, calls=%d", calls.Load())
 	}
 }

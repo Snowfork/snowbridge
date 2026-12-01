@@ -403,7 +403,52 @@ func (co *Connection) FetchParasHeads(blockHash types.Hash) ([]ParaHead, error) 
 // BeefyWhitelistedParathreads are parathreads that are not parachains but are whitelisted by BEEFY to be included in the MMR.
 var BeefyWhitelistedParathreads = []uint32{3367}
 
-// Filters para heads to parachains only.
+// Matches polkadot_runtime_parachains::paras::MAX_PARA_HEADS / MIN_PARA_HEAD_LEN
+// used by Paras::sorted_para_heads (fellowship runtimes#1342 / Polkadot 2.5.3).
+const MaxParaHeads = 1024
+const MinParaHeadLen = 64
+
+// SortedParaHeadsForBeefy mirrors Paras::sorted_para_heads plus Polkadot's
+// BEEFY_WHITELISTED_PARATHREADS re-insert (runtimes#1342):
+// Heads → drop head.Data shorter than MinParaHeadLen → sort by ParaID →
+// truncate to MaxParaHeads → ensure each whitelist id is present if it has a
+// valid head in the input set (may push the list slightly past MaxParaHeads).
+func SortedParaHeadsForBeefy(paraHeads []ParaHead) []ParaHead {
+	byID := make(map[uint32]ParaHead, len(paraHeads))
+	heads := make([]ParaHead, 0, len(paraHeads))
+	for _, head := range paraHeads {
+		byID[head.ParaID] = head
+		if len(head.Data) < MinParaHeadLen {
+			continue
+		}
+		heads = append(heads, head)
+	}
+	sort.SliceStable(heads, func(i, j int) bool {
+		return heads[i].ParaID < heads[j].ParaID
+	})
+	if len(heads) > MaxParaHeads {
+		heads = heads[:MaxParaHeads]
+	}
+
+	for _, id := range BeefyWhitelistedParathreads {
+		head, ok := byID[id]
+		if !ok || len(head.Data) < MinParaHeadLen {
+			continue
+		}
+		pos := sort.Search(len(heads), func(i int) bool {
+			return heads[i].ParaID >= id
+		})
+		if pos < len(heads) && heads[pos].ParaID == id {
+			continue
+		}
+		heads = append(heads, ParaHead{})
+		copy(heads[pos+1:], heads[pos:])
+		heads[pos] = head
+	}
+	return heads
+}
+
+// Filters para heads to parachains only (pre-2.5.3 BEEFY leaf shape).
 func (conn *Connection) FilterParachainHeads(paraHeads []ParaHead, relayChainBlockHash types.Hash) ([]ParaHead, error) {
 
 	// fetch ids of parachains (not including parathreads)

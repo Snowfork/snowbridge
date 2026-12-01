@@ -74,9 +74,10 @@ func NewInstantRelay(config *Config, beefyConfig *beefy.Config, keypair *secp256
 	ethereumConnDryRun := newDryRunConnection(&config.Sink.Ethereum, keypair)
 
 	ofacClient := ofac.New(ofac.Config{
-		Enabled:  config.OFAC.Enabled,
-		ApiKey:   config.OFAC.ApiKey,
-		CacheTTL: time.Duration(config.OFAC.CacheTTLSecs) * time.Second,
+		Enabled:   config.OFAC.Enabled,
+		ApiKey:    config.OFAC.ApiKey,
+		CacheTTL:  time.Duration(config.OFAC.CacheTTLSecs) * time.Second,
+		CachePath: config.OFAC.CachePath,
 	})
 
 	deadNonces, err := error_tracking.NewDeadNonceStore(config.DeadNoncesPath)

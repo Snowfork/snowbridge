@@ -248,6 +248,16 @@ func TestMergeWake(t *testing.T) {
 	assert.False(t, wakeMessagePoll.allowBeaconSubmit())
 }
 
+func TestUseOnchainScanTip(t *testing.T) {
+	assert.True(t, wakeOnchainLC.useOnchainScanTip())
+	assert.True(t, wakeMessagePoll.useOnchainScanTip())
+	assert.False(t, wakeSSE.useOnchainScanTip())
+	assert.False(t, wakeStartup.useOnchainScanTip())
+	// Message-only wakes scan against on-chain LC and do not submit beacon.
+	assert.True(t, wakeMessagePoll.useOnchainScanTip() && !wakeMessagePoll.allowBeaconSubmit())
+	assert.True(t, wakeOnchainLC.useOnchainScanTip() && !wakeOnchainLC.allowBeaconSubmit())
+}
+
 func TestFinalityUpdateCoversRequired(t *testing.T) {
 	// Lagging LC equal to on-chain (nonce 612 pattern: SSE ahead, finality_update stale).
 	assert.False(t, finalityUpdateCoversRequired(14764320, 14764320, 14764352))

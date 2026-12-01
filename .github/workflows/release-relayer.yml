@@ -208,7 +208,8 @@ jobs:
           labels: |
             snowbridge.gas-estimator.ah-spec-version=${{ steps.runtime_versions.outputs.ah }}
             snowbridge.gas-estimator.bh-spec-version=${{ steps.runtime_versions.outputs.bh }}
-          # A custom image_tag is a test build; only versioned releases move `latest`.
+          # Versioned releases and runtime-upgrade rebuilds move `latest`.
+          # Other custom image_tag values are test/canary builds and stay untagged as latest.
           tags: |
             ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.image_tag.outputs.tag }}
-            ${{ !inputs.image_tag && format('{0}/{1}:latest', env.REGISTRY, env.IMAGE_NAME) || '' }}
+            ${{ (!inputs.image_tag || startsWith(inputs.image_tag, 'runtime-upgrade-')) && format('{0}/{1}:latest', env.REGISTRY, env.IMAGE_NAME) || '' }}

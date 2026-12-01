@@ -111,8 +111,11 @@ func ParachainHeadProofFn(cmd *cobra.Command, _ []string) error {
 		"paraId":              paraID,
 		"relayChainBlockHash": relayChainBlockHash.Hex(),
 	}).Info("parachain.CreateParachainMerkleProof")
-	numParas := min(parachain.MaxParaHeads, len(paraHeadsAsSlice))
-	merkleProofData, err := parachain.CreateParachainMerkleProof(paraHeadsAsSlice[:numParas], paraID)
+
+	allHeads := paraHeadsAsSlice
+	// Polkadot 2.5.3+ (runtimes#1342): sorted_para_heads + whitelist re-insert.
+	paraHeadsAsSlice = relaychain.SortedParaHeadsForBeefy(allHeads)
+	merkleProofData, err := parachain.CreateParachainMerkleProof(paraHeadsAsSlice, paraID)
 	if err != nil {
 		log.WithError(err).Error("Cannot create merkle proof.")
 		return err
@@ -122,15 +125,17 @@ func ParachainHeadProofFn(cmd *cobra.Command, _ []string) error {
 		log.WithFields(log.Fields{
 			"computedMmr": merkleProofData.Root.Hex(),
 			"mmr":         mmrProof.Leaf.ParachainHeads.Hex(),
-		}).Warn("MMR parachain merkle root does not match calculated merkle root. Filtering out parachain heads.")
+		}).Warn("MMR parachain merkle root does not match sorted_para_heads. Filtering out parachain heads.")
 
-		paraHeadsAsSlice, err = conn.FilterParachainHeads(paraHeadsAsSlice, relayChainBlockHash)
+		paraHeadsAsSlice, err = conn.FilterParachainHeads(allHeads, relayChainBlockHash)
 		if err != nil {
 			log.WithError(err).Fatal("Filtering out parachain heads failed.")
 		}
+		if len(paraHeadsAsSlice) > relaychain.MaxParaHeads {
+			paraHeadsAsSlice = paraHeadsAsSlice[:relaychain.MaxParaHeads]
+		}
 
-		numParas = min(parachain.MaxParaHeads, len(paraHeadsAsSlice))
-		merkleProofData, err = parachain.CreateParachainMerkleProof(paraHeadsAsSlice[:numParas], paraID)
+		merkleProofData, err = parachain.CreateParachainMerkleProof(paraHeadsAsSlice, paraID)
 		if err != nil {
 			log.WithError(err).Fatal("Filtering out parachain heads failed.")
 		}

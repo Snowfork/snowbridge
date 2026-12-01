@@ -184,12 +184,15 @@ All endpoints are configured via environment variables:
 ### OFAC Compliance
 
 The execution and parachain relays screen addresses via TRM Labs' free Sanctions API
-(`POST https://api.trmlabs.com/public/v1/sanctions/screening`), with an in-process cache
-(clean results TTL; sanctioned hits cached for the process lifetime).
+(`POST https://api.trmlabs.com/public/v1/sanctions/screening`), with a cache for clean
+results (default TTL 7d) and sanctioned hits that never expire. When `ofac.cache-path`
+is set, the cache (and any TRM 429 cooldown) is stored in SQLite and can be shared
+across processes via a volume. On TRM 429 / during cooldown, TRM requests are paused
+and uncached addresses fail closed (cached entries continue to be served).
 
 - **Mainnet**: Enable with `OFAC_ENABLED=true`. `TRM_API_KEY` is optional (raises rate limits).
 - **Testnets**: Disabled by default
-- Optional config: `ofac.cache-ttl-secs` (default 6h for clean results)
+- Optional: `OFAC_CACHE_PATH` (default `/ofac-cache/ofac.db`), `ofac.cache-ttl-secs` (default 7d)
 
 ## Operations
 

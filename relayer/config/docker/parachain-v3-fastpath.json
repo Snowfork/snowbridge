@@ -31,7 +31,9 @@
   "reward-address": "${REWARD_ADDRESS}",
   "ofac": {
     "enabled": ${OFAC_ENABLED},
-    "apiKey": "${TRM_API_KEY}"
+    "apiKey": "${TRM_API_KEY}",
+    "cache-path": "${OFAC_CACHE_PATH}",
+    "cache-ttl-secs": ${OFAC_CACHE_TTL_SECS}
   },
   "ignoreNonces": ${PARACHAIN_V3_IGNORE_NONCES},
   "deadNoncesPath": "${PARACHAIN_V3_DEAD_NONCES_PATH}",

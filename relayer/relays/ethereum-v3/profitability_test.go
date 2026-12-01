@@ -116,6 +116,18 @@ func TestCheckV2ProfitableStaticPathWithoutEstimator(t *testing.T) {
 	assert.True(t, econ.pastMaxDelay)
 }
 
+func TestE2PPastMaxDelayDefaultFourHours(t *testing.T) {
+	t.Setenv("PROFITABILITY_MAX_DELAY_SECS", "")
+	// E->P default 14400s / 12s = 1200 eth blocks (shared by V1 and V2)
+	assert.Equal(t, uint64(14400), e2pMaxDelaySecs())
+	assert.Equal(t, uint64(1200), e2pMaxDelayBlocks())
+
+	ev := &contracts.GatewayOutboundMessageAccepted{Raw: ethtypes.Log{BlockNumber: 1000}}
+	assert.False(t, v2PastMaxDelay(ev, 2199))
+	assert.True(t, v2PastMaxDelay(ev, 2200))
+	assert.False(t, v1PastMaxDelay(nil, 10000))
+}
+
 func TestV2PastMaxDelay(t *testing.T) {
 	t.Setenv("PROFITABILITY_MAX_DELAY_SECS", "120") // 10 blocks at 12s
 

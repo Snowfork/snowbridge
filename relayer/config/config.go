@@ -33,8 +33,11 @@ type OFACConfig struct {
 	Enabled bool   `mapstructure:"enabled"`
 	ApiKey  string `mapstructure:"apiKey"`
 	// CacheTTLSecs is how long a clean (not sanctioned) TRM result is cached.
-	// Sanctioned hits are cached for the process lifetime. Zero uses the ofac package default.
+	// Sanctioned hits never expire. Zero uses the ofac package default (7d).
 	CacheTTLSecs uint64 `mapstructure:"cache-ttl-secs"`
+	// CachePath is a SQLite file for durable cache across restarts / shared
+	// across processes. Empty keeps an in-memory cache only.
+	CachePath string `mapstructure:"cache-path"`
 }
 
 func (p ParachainConfig) ParseEndpoints() []string {
