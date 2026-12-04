@@ -154,7 +154,7 @@ func (li *BeefyInstantSyncer) appendV1CallsToBatch(
 				v1GasFee := new(big.Int).Mul(relayGasPriceWei, new(big.Int).SetUint64(BaseV1StaticGas))
 				feeWei.Add(feeWei, v1GasFee)
 			}
-			if !batch.AddCall(calldata, v1MinGas, feeGas, feeWei) {
+			if !batch.AddV1Call([32]byte(proof.Message.ChannelID), calldata, v1MinGas, feeGas, feeWei) {
 				continue
 			}
 			count++

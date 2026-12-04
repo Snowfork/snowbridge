@@ -96,7 +96,7 @@ var (
 	multicall3AggregateOverheadBuffer = getEnvUint64("MULTICALL3_AGGREGATE_OVERHEAD_BUFFER", 120_000)
 	// Headroom so sequential BEEFY + v2_submit still passes Gateway gasleft()*63/64; fast path uses AllowFailure=false.
 	multicallBeefyGasHeadroom = getEnvUint64("MULTICALL_BEEFY_GAS_HEADROOM", 1_500_000)
-	multicallMaxGasLimit      = getEnvUint64("MULTICALL_MAX_GAS_LIMIT", MaxTxGas)
+	multicallMaxGasLimit      = min(getEnvUint64("MULTICALL_MAX_GAS_LIMIT", MaxTxGas), MaxTxGas)
 	// EIP-7825 per-transaction gas cap. A batch whose gas limit exceeds it can never be
 	// included, so batches are filled only up to it.
 	MaxTxGas = getEnvUint64("MAX_TX_GAS", 16_777_216)

@@ -4,6 +4,7 @@ import (
 	"math/big"
 	"testing"
 
+	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/snowfork/go-substrate-rpc-client/v4/types"
 )
@@ -46,7 +47,8 @@ func TestBeefyBatchStaysUnderTxGasCap(t *testing.T) {
 	}
 }
 
-func TestBatchSkipsMessageThatDoesNotFitButKeepsSmallerOnes(t *testing.T) {
+// V2 nonces are a bitmap, so a later V2 message may still be added after one is skipped.
+func TestV2BatchSkipsMessageThatDoesNotFitButKeepsSmallerOnes(t *testing.T) {
 	batch := NewMessageBatchBuilder(common.Address{}, false, beefyBatchMinGasBudget())
 	register := v2Proof(CommandWrapper{Kind: 3, MaxDispatchGas: types.NewU64(registerCeiling)})
 	unlock := v2Proof(CommandWrapper{Kind: 2, MaxDispatchGas: types.NewU64(unlockCeiling)})
@@ -88,5 +90,45 @@ func TestExpectedUnlockGasDistinguishesEther(t *testing.T) {
 	mint := CommandWrapper{Kind: 4}
 	if got := expectedCommandDispatchGas(&mint); got != BaseMintGas {
 		t.Fatalf("mint priced at %d, want BaseMintGas %d", got, BaseMintGas)
+	}
+}
+
+// V1 nonces must arrive in order per channel: once a V1 message is left out, no later message on
+// that channel may be added, even if it would fit. Other channels are unaffected.
+func TestV1BatchBlocksChannelAfterSkip(t *testing.T) {
+	batch := NewMessageBatchBuilder(common.Address{}, false, 1_000_000)
+	channelA := [32]byte{0xa}
+	channelB := [32]byte{0xb}
+
+	if !batch.AddV1Call(channelA, []byte{1}, 400_000, 0, big.NewInt(0)) {
+		t.Fatal("first message on channel A should fit")
+	}
+	if batch.AddV1Call(channelA, []byte{2}, 700_000, 0, big.NewInt(0)) {
+		t.Fatal("large message on channel A should not fit")
+	}
+	if batch.AddV1Call(channelA, []byte{3}, 100_000, 0, big.NewInt(0)) {
+		t.Fatal("a later nonce on channel A must not be added after an earlier one was skipped")
+	}
+	if !batch.AddV1Call(channelB, []byte{4}, 100_000, 0, big.NewInt(0)) {
+		t.Fatal("channel B should be unaffected")
+	}
+	if len(batch.Calls) != 2 {
+		t.Fatalf("batch has %d calls, want 2", len(batch.Calls))
+	}
+}
+
+func TestTxGasLimitIsCappedAtMaxTxGas(t *testing.T) {
+	opts := &bind.TransactOpts{GasLimit: MaxTxGas + 1_000_000} // e.g. a large configured sink gas-limit
+	(&BeefyInstantSyncer{}).applyMulticallGasFloor(opts, 0)
+	if opts.GasLimit != MaxTxGas {
+		t.Fatalf("GasLimit=%d after floor, want MaxTxGas %d", opts.GasLimit, MaxTxGas)
+	}
+	opts.GasLimit = 1_000_000
+	applyEffectiveGasLimit(opts, &DryRunMetrics{EffectiveGasLimit: MaxTxGas * 2})
+	if opts.GasLimit != MaxTxGas {
+		t.Fatalf("GasLimit=%d after dry-run bump, want MaxTxGas %d", opts.GasLimit, MaxTxGas)
+	}
+	if multicallMaxGasLimit > MaxTxGas {
+		t.Fatalf("multicallMaxGasLimit %d exceeds MaxTxGas %d", multicallMaxGasLimit, MaxTxGas)
 	}
 }
