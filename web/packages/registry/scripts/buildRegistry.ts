@@ -48,9 +48,11 @@ export type Path = {
 // x1.15, rounded up to 10k.
 // Ether to a new account: measured 212_874.
 const DELIVERY_GAS_ETHER = 250_000n
-// Plain ERC20s: measured 146_518 (ENA) to 165_433 (apyUSD).
+// Plain ERC20s: measured 146_518 (Ethena ENA) to 165_433 (apyUSD).
 const DELIVERY_GAS_ERC20 = 200_000n
-// Foreign token mints: measured 141_784 to 141_796.
+// Foreign token mints: measured 141_784 to 141_796. The very first mint of a token (zero supply on
+// Ethereum) also writes the supply slot from zero and costs about 240k (see DED below); that one
+// delivery is under-priced, which the relayer absorbs.
 const DELIVERY_GAS_PNA = 170_000n
 // Tokens that cost more than the defaults above, keyed by lowercase address.
 const DELIVERY_GAS_OVERRIDES: { [token: string]: bigint } = {
