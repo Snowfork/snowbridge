@@ -14,11 +14,24 @@ const DRY_RUN_GAS_BUFFER = 1_000_000n
 const DEFAULT_FORK_RPC_CONNECT_TIMEOUT_MS = 15_000
 const DEFAULT_FORK_RPC_SEND_TIMEOUT_MS = 30_000
 
+// Gas BridgeHub assigns to each command (polkadot-sdk `snowbridge_outbound_queue_primitives::
+// dispatch_gas`, raised for Glamsterdam in #13122). The dry run forwards the same amounts, so a
+// command that would run out of gas on Ethereum is reported as `CommandFailed`.
+const UNLOCK_NATIVE_TOKEN_GAS = 600_000n
+const MINT_FOREIGN_TOKEN_GAS = 400_000n
+
+function tokenCommandGas(transfer: Transfer): bigint {
+    return transfer.computed.sourceAssetMetadata.foreignId
+        ? MINT_FOREIGN_TOKEN_GAS
+        : UNLOCK_NATIVE_TOKEN_GAS
+}
+
 export function dryRunCommandGasBudgets(transfer: Transfer): bigint[] {
     if (transfer.input.contractCall) {
-        return [10_000_000n, 10_000_000n]
+        // CallContract gets exactly the gas the user set.
+        return [tokenCommandGas(transfer), transfer.input.contractCall.gas]
     }
-    return [10_000_000n]
+    return [tokenCommandGas(transfer)]
 }
 
 const L1_ADAPTOR_DEPOSIT_CALL_INVOKED_TOPIC0 =
@@ -98,9 +111,8 @@ async function tryImpersonateForkedSigner(
         console.warn("Failed to set forked chain timestamp:", e)
     }
 
-    // Raise block gas limit on the fork: the dry-run dispatch tx asks for ~120M
-    // gas to cover both commands plus a generous safety buffer, which exceeds the
-    // ~30-60M cap inherited from mainnet. Hex-encoded uint256, value = 480M.
+    // Raise block gas limit on the fork so the block limit never constrains the
+    // dry-run dispatch tx. Hex-encoded uint256, value = 480M.
     try {
         await forkedProvider.send("anvil_setBlockGasLimit", ["0x1c9c3800"])
     } catch (e) {
@@ -137,7 +149,7 @@ export async function buildEthereumDryRunCall<T extends EthereumProviderTypes>(
         )
         const mintCommand: V2CommandStruct = {
             kind: 4,
-            gas: 10_000_000n,
+            gas: MINT_FOREIGN_TOKEN_GAS,
             payload: mintForeignParams,
         }
         commands.push(mintCommand)
@@ -149,7 +161,7 @@ export async function buildEthereumDryRunCall<T extends EthereumProviderTypes>(
         )
         const unlockCommand: V2CommandStruct = {
             kind: 2,
-            gas: 10_000_000n,
+            gas: UNLOCK_NATIVE_TOKEN_GAS,
             payload: unlockNativeParams,
         }
         commands.push(unlockCommand)
@@ -175,7 +187,7 @@ export async function buildEthereumDryRunCall<T extends EthereumProviderTypes>(
         )
         const contractCallCommand: V2CommandStruct = {
             kind: 5,
-            gas: 10_000_000n,
+            gas: transfer.input.contractCall.gas,
             payload: contractCallParams,
         }
         commands.push(contractCallCommand)
@@ -455,8 +467,7 @@ export async function runEthereumDryRun<T extends EthereumProviderTypes>(
     } catch (e) {
         console.error("Ethereum dry-run transaction simulation failed:", e)
         ethereumDryRunError =
-            "Ethereum dry-run transaction simulation failed: " +
-            String((e as Error).message || e)
+            "Ethereum dry-run transaction simulation failed: " + String((e as Error).message || e)
         logs.push({
             kind: ValidationKind.Warning,
             reason: ValidationReason.DryRunFailed,

@@ -40,6 +40,31 @@ export type Path = {
     asset: string
 }
 
+// Gas a delivered token uses on Ethereum: `UnlockNativeToken` for an Ethereum-native token (ENA),
+// `MintForeignToken` for a Polkadot-native token (PNA). Priced for Glamsterdam (EIP-8037 state
+// creation, EIP-8038 state access) in the worst case, where the recipient holds none of the token.
+// Measured on a mainnet fork with anvil 1.8.3 `--hardfork amsterdam`: one `v2_dispatch`
+// transaction per token, as the Gateway, minus an empty `v2_dispatch`. Values are the measurement
+// x1.15, rounded up to 10k.
+// Ether to a new account: measured 212_874.
+const DELIVERY_GAS_ETHER = 250_000n
+// Plain ERC20s: measured 146_518 (Ethena ENA) to 165_433 (apyUSD).
+const DELIVERY_GAS_ERC20 = 200_000n
+// Foreign token mints: measured 141_784 to 141_796. The very first mint of a token (zero supply on
+// Ethereum) also writes the supply slot from zero and costs about 240k (see DED below); that one
+// delivery is under-priced, which the relayer absorbs.
+const DELIVERY_GAS_PNA = 170_000n
+// Tokens that cost more than the defaults above, keyed by lowercase address.
+const DELIVERY_GAS_OVERRIDES: { [token: string]: bigint } = {
+    // LDO is a MiniMe token: each transfer adds checkpoints for sender and recipient.
+    // Measured 418_568.
+    "0x5a98fcbea516cf06857215779fd812ca3bef1b32": 490_000n,
+    // sUSDat: measured 179_442.
+    "0xd166337499e176bbc38a1fbd113ab144e5bd2df7": 210_000n,
+    // DED (foreign token): measured 239_716.
+    "0x92262680a8d6636bba9bffdf484c274ca2de6400": 280_000n,
+}
+
 const SNOWBRIDGE_ENV: { [env: string]: Environment } = {
     local_e2e: {
         name: "local_e2e",
@@ -1018,22 +1043,22 @@ async function indexEthChain(
                     name: assetHub.assets[token].name,
                     symbol: assetHub.assets[token].symbol,
                     decimals: assetHub.assets[token].decimals,
+                    deliveryGas: DELIVERY_GAS_ETHER,
                 }
             } else {
                 const [asset, foreignId] = await Promise.all([
                     assetErc20Metadata(provider, token),
                     gateway.queryForeignTokenID(token),
                 ])
+                const isForeign =
+                    foreignId !=
+                    "0x0000000000000000000000000000000000000000000000000000000000000000"
                 assets[token] = {
                     ...asset,
-                    foreignId:
-                        foreignId !=
-                        "0x0000000000000000000000000000000000000000000000000000000000000000"
-                            ? foreignId
-                            : undefined,
-                    // LDO gas from https://etherscan.io/tx/0x4e984250beacf693e7407c6cfdcb51229f6a549aa857d601db868b572ee2364b
-                    // Other ERC20 token transfer on Ethereum typically ranges from 45,000 to 65,000 gas units; use 80_000 to leave a margin
-                    deliveryGas: asset.symbol == "LDO" ? 150_000n : 80_000n,
+                    foreignId: isForeign ? foreignId : undefined,
+                    deliveryGas:
+                        DELIVERY_GAS_OVERRIDES[token.toLowerCase()] ??
+                        (isForeign ? DELIVERY_GAS_PNA : DELIVERY_GAS_ERC20),
                 }
             }
             if (token in metadataOverrides) {

@@ -454,7 +454,7 @@ const estimateEthereumExecutionFees = async <T extends EthereumProviderTypes>(
     const consensusUpdateGas = options?.accelerated ? submitFiatShamirGas : twoPhaseSubmitGas
     const messageVerificationGas = ethereumChain.baseVerificationGas ?? 120_000n
     const dispatchGas = ethereumChain.baseDispatchGas ?? 80_000n
-    const tokenDeliveryGas = tokenErcMetadata.deliveryGas ?? 100_000n
+    const tokenDeliveryGas = tokenErcMetadata.deliveryGas ?? 250_000n
     const contractCallGas = options?.contractCall?.gas ?? 0n
     const totalGas =
         consensusUpdateGas +
