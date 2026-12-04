@@ -72,6 +72,17 @@ func TestPrivateSubmitPathLabel(t *testing.T) {
 	}
 }
 
+// withPreGlamsterdamGas restores the message gas figures in force when the races below were
+// observed, so these calibration tests keep checking the pricing formula against real burns.
+func withPreGlamsterdamGas(t *testing.T) {
+	t.Helper()
+	verification, unlock, unlockEther, mint := BaseMessageVerificationGas, BaseUnlockGas, BaseUnlockEtherGas, BaseMintGas
+	t.Cleanup(func() {
+		BaseMessageVerificationGas, BaseUnlockGas, BaseUnlockEtherGas, BaseMintGas = verification, unlock, unlockEther, mint
+	})
+	BaseMessageVerificationGas, BaseUnlockGas, BaseUnlockEtherGas, BaseMintGas = 100_000, 80_000, 80_000, 60_000
+}
+
 func TestStaticAggregate3FeeGasOmitsBeefyHeadroom(t *testing.T) {
 	msgGas := uint64(210_620) // estimatedGasForV2SubmitProof for unlock@BaseUnlockGas
 	feeGas := staticAggregate3FeeGas(msgGas)
@@ -90,6 +101,7 @@ func TestStaticAggregate3FeeGasOmitsBeefyHeadroom(t *testing.T) {
 }
 
 func TestStaticAggregate3FeeGasProfitableAgainstObservedRace(t *testing.T) {
+	withPreGlamsterdamGas(t)
 	// Lost race nonce 727: single unlock, MaxDispatchGas=200k but fee prices BaseUnlockGas.
 	proof := &MessageProof{}
 	proof.Message.OriginalMessage.Commands = []CommandWrapper{
@@ -110,6 +122,7 @@ func TestStaticAggregate3FeeGasProfitableAgainstObservedRace(t *testing.T) {
 }
 
 func TestStaticAggregate3FeeGasProfitableAgainstNonce808(t *testing.T) {
+	withPreGlamsterdamGas(t)
 	// Lost race nonce 808: old static feeGas (2.33M) × baseFee exceeded attached fee;
 	// winning Multicall3 burned 2,075,820 gas. Calibrated FEE_GAS must clear raw break-even.
 	proof := &MessageProof{}
@@ -156,6 +169,7 @@ func TestFastPathProfitabilityBasisFeeWeiDefaultMargin(t *testing.T) {
 }
 
 func TestFastPathMarginKeepsComfortableRace(t *testing.T) {
+	withPreGlamsterdamGas(t)
 	// Nonce 727 had ~18% slack over raw estimate — still clears the 12.5% gate.
 	proof := &MessageProof{}
 	proof.Message.OriginalMessage.Commands = []CommandWrapper{

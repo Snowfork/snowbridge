@@ -73,14 +73,14 @@ func TestMulticallGasFloorIncludesBeefyHeadroom(t *testing.T) {
 func TestEstimatedGasForV2SubmitProofUsesUnlockNotMaxDispatch(t *testing.T) {
 	proof := &MessageProof{}
 	proof.Message.OriginalMessage.Commands = []CommandWrapper{
-		{Kind: 2, MaxDispatchGas: types.NewU64(200_000)},
+		{Kind: 2, MaxDispatchGas: types.NewU64(600_000), Params: erc20UnlockParams()},
 	}
 	limitGas := minGasForV2SubmitProof(proof)
 	feeGas := estimatedGasForV2SubmitProof(proof)
 	if feeGas >= limitGas {
 		t.Fatalf("estimated fee gas %d should be below MaxDispatchGas-based limit gas %d", feeGas, limitGas)
 	}
-	// Unlock path should price BaseUnlockGas (80k), not MaxDispatchGas (200k).
+	// An ERC20 unlock should price BaseUnlockGas, not MaxDispatchGas.
 	wantFee := gasWithForwardingReserve(BaseMessageVerificationGas, 1) +
 		gasWithForwardingReserve(BaseUnlockGas+gatewayDispatchOverheadBuffer, 3)
 	if feeGas != wantFee {
