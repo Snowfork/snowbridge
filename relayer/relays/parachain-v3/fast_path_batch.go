@@ -60,7 +60,7 @@ func (li *BeefyInstantSyncer) buildFastPathMessageBatch(
 		return nil, 0, 0, err
 	}
 
-	batch := NewMessageBatchBuilder(li.ethereumWriter.GatewayAddress(), allowFailure)
+	batch := NewMessageBatchBuilder(li.ethereumWriter.GatewayAddress(), allowFailure, beefyBatchMinGasBudget())
 	v2Count, err := li.appendV2CallsToBatch(ctx, batch, v2Tasks, mmrAnchorRelayBlock, rewardAddress)
 	if err != nil {
 		return nil, 0, 0, err
@@ -95,12 +95,14 @@ func (li *BeefyInstantSyncer) appendV2CallsToBatch(
 			if err != nil {
 				return count, fmt.Errorf("build v2_submit calldata for nonce %d: %w", proof.Message.OriginalMessage.Nonce, err)
 			}
-			batch.AddCall(
+			if !batch.AddCall(
 				calldata,
 				minGasForV2SubmitProof(&proof),
 				estimatedGasForV2SubmitProof(&proof),
 				v2CollectedFeeWei(ctx, &proof, li.serviceFees),
-			)
+			) {
+				continue
+			}
 			count++
 		}
 	}
@@ -152,7 +154,9 @@ func (li *BeefyInstantSyncer) appendV1CallsToBatch(
 				v1GasFee := new(big.Int).Mul(relayGasPriceWei, new(big.Int).SetUint64(BaseV1StaticGas))
 				feeWei.Add(feeWei, v1GasFee)
 			}
-			batch.AddCall(calldata, v1MinGas, feeGas, feeWei)
+			if !batch.AddCall(calldata, v1MinGas, feeGas, feeWei) {
+				continue
+			}
 			count++
 		}
 	}
@@ -200,12 +204,14 @@ func (li *BeefyInstantSyncer) appendMessagesFromScanTasks(
 				if err != nil {
 					return v2Count, v1Count, fmt.Errorf("build v2_submit calldata for nonce %d: %w", proof.Message.OriginalMessage.Nonce, err)
 				}
-				batch.AddCall(
+				if !batch.AddCall(
 					calldata,
 					minGasForV2SubmitProof(&proof),
 					estimatedGasForV2SubmitProof(&proof),
 					v2CollectedFeeWei(ctx, &proof, li.serviceFees),
-				)
+				) {
+					continue
+				}
 				v2Count++
 			}
 		}
@@ -261,8 +267,8 @@ func (li *BeefyInstantSyncer) rewardAddressBytes() ([32]byte, error) {
 // logBatchComposition is a small helper for consistent message-count logging.
 func logBatchComposition(v2Count, v1Count int) log.Fields {
 	return log.Fields{
-		"v2MessageCount": v2Count,
-		"v1MessageCount": v1Count,
+		"v2MessageCount":   v2Count,
+		"v1MessageCount":   v1Count,
 		"messageCallCount": v2Count + v1Count,
 	}
 }
