@@ -77,10 +77,13 @@ func TestPrivateSubmitPathLabel(t *testing.T) {
 func withPreGlamsterdamGas(t *testing.T) {
 	t.Helper()
 	verification, unlock, unlockEther, mint := BaseMessageVerificationGas, BaseUnlockGas, BaseUnlockEtherGas, BaseMintGas
+	beefyFee := BaseBeefyFiatShamirFeeGas
 	t.Cleanup(func() {
 		BaseMessageVerificationGas, BaseUnlockGas, BaseUnlockEtherGas, BaseMintGas = verification, unlock, unlockEther, mint
+		BaseBeefyFiatShamirFeeGas = beefyFee
 	})
 	BaseMessageVerificationGas, BaseUnlockGas, BaseUnlockEtherGas, BaseMintGas = 100_000, 80_000, 80_000, 60_000
+	BaseBeefyFiatShamirFeeGas = 1_850_000
 }
 
 func TestStaticAggregate3FeeGasOmitsBeefyHeadroom(t *testing.T) {
@@ -90,13 +93,10 @@ func TestStaticAggregate3FeeGasOmitsBeefyHeadroom(t *testing.T) {
 	if feeGas != want {
 		t.Fatalf("staticAggregate3FeeGas=%d, want %d", feeGas, want)
 	}
-	// Fee pricing uses the calibrated fee constant, not the higher gas-limit floor component.
-	if feeGas >= BaseBeefyFiatShamirGas+multicall3AggregateOverheadBuffer+msgGas {
-		t.Fatalf("fee gas %d should be below limit-based BEEFY+overhead+msg", feeGas)
-	}
-	floor := multicallGasFloor(msgGas)
-	if feeGas >= floor {
-		t.Fatalf("fee gas %d should be below gas-limit floor %d (headroom omitted)", feeGas, floor)
+	// Fee pricing uses the calibrated fee constant (which includes BEEFY calldata), not the
+	// execution-based gas-limit floor or its headroom.
+	if feeGas >= BaseBeefyFiatShamirFeeGas+multicallBeefyGasHeadroom+multicall3AggregateOverheadBuffer+msgGas {
+		t.Fatalf("fee gas %d should omit the BEEFY headroom", feeGas)
 	}
 }
 

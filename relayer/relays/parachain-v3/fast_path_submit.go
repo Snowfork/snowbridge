@@ -107,6 +107,24 @@ func (li *BeefyInstantSyncer) broadcastAggregate3FastPath(
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("build multicall3 aggregate3 transaction: %w", err)
 	}
+	// Under Glamsterdam a BEEFY batch is priced at its calldata floor, which the gas formulas
+	// do not model; a limit below it is never included. Raise the limit to the floor if needed.
+	if floor := calldataGasFloor(len(tx.Data())); tx.Gas() < floor {
+		if floor > MaxTxGas {
+			return nil, nil, nil, fmt.Errorf("multicall3 aggregate3 calldata floor %d exceeds max tx gas %d (%d bytes)",
+				floor, MaxTxGas, len(tx.Data()))
+		}
+		log.WithFields(log.Fields{
+			"gasLimit":      tx.Gas(),
+			"calldataFloor": floor,
+			"calldataBytes": len(tx.Data()),
+		}).Info("Raising Multicall3 tx gas limit to the calldata floor")
+		txOpts.GasLimit = floor
+		tx, err = li.multicall3.Aggregate3(txOpts, calls)
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("rebuild multicall3 aggregate3 transaction: %w", err)
+		}
+	}
 
 	if err := broadcastSignedTx(ctx, li.ethereumWriter.conn, tx, "flashbots"); err != nil {
 		return nil, nil, nil, fmt.Errorf("submit multicall3 aggregate3 via Flashbots: %w", err)

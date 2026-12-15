@@ -152,8 +152,9 @@ services:
       - DRY_RUN_RPC_URL=${DRY_RUN_RPC_URL}
       - FORKED_PROVIDER_API_KEY=${FORKED_PROVIDER_API_KEY}
       - FAST_PATH_DRY_RUN=${FAST_PATH_DRY_RUN:-false}
-      # Static-gas profitability BEEFY burn (limit floor stays BASE_BEEFY_FIAT_SHAMIR_GAS=2M).
-      - BASE_BEEFY_FIAT_SHAMIR_FEE_GAS=${BASE_BEEFY_FIAT_SHAMIR_FEE_GAS:-1850000}
+      # Static-gas profitability BEEFY burn, incl. calldata (~3.64M under Glamsterdam); the gas
+      # limit covers calldata via the calldata floor, so BASE_BEEFY_FIAT_SHAMIR_GAS stays 2M.
+      - BASE_BEEFY_FIAT_SHAMIR_FEE_GAS=${BASE_BEEFY_FIAT_SHAMIR_FEE_GAS:-3800000}
       - FAST_PATH_BASE_FEE_MARGIN_BPS=${FAST_PATH_BASE_FEE_MARGIN_BPS:-1250}
       - PENDING_TX_TIMEOUT_SECS=${PENDING_TX_TIMEOUT_SECS:-60}
       - GATEWAY_CONTRACT=${GATEWAY_CONTRACT}
