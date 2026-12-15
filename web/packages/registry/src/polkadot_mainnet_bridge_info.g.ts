@@ -1038,8 +1038,8 @@ const registry = {
                 key: "ethereum_1",
                 baseVerificationGas: 120000n,
                 baseDispatchGas: 80000n,
-                twoPhaseSubmitGas: 1000000n,
-                submitFiatShamirGas: 2000000n,
+                twoPhaseSubmitGas: 1900000n,
+                submitFiatShamirGas: 4300000n,
             },
             ethereum_l2_10: {
                 kind: "ethereum_l2",

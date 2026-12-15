@@ -1088,8 +1088,12 @@ async function indexEthChain(
             key: `ethereum_${networkChainId}`,
             baseVerificationGas: 120_000n,
             baseDispatchGas: 80_000n,
-            twoPhaseSubmitGas: 1_000_000n,
-            submitFiatShamirGas: 2_000_000n,
+            // BEEFY updates under Glamsterdam, from replaying a week of mainnet updates on an
+            // Amsterdam-rules fork. Two-phase: submitInitial ~391k + commitPrevRandao ~129k +
+            // submitFinal ~1.12-1.13M (its calldata floor) = ~1.65M. Fiat-Shamir: priced at its
+            // calldata floor, 64 gas per byte of a 55.5-56.6 KB proof = ~3.64M.
+            twoPhaseSubmitGas: 1_900_000n,
+            submitFiatShamirGas: 4_300_000n,
         }
     } else if (networkChainId in l2Chains) {
         const assets: ERC20MetadataMap = {}
