@@ -24,7 +24,7 @@ const registry = {
         beefyContract: "0xbcbebc20a0fdf9efd53b5852a71869b0cf25283f",
         assetHubParaId: 1000,
         bridgeHubParaId: 1002,
-        v2_parachains: [1000, 2034],
+        v2_parachains: [1000, 2034, 3397],
         indexerGraphQlUrl: "https://subsquid.snowbridge.network/graphql",
         forkedProviderUrl: "https://fork-mainnet.snowbridge.network",
         kusama: {
@@ -367,7 +367,10 @@ const registry = {
                 kind: "polkadot",
                 id: 3397,
             },
-            assets: ["0x0e186357c323c806c1efdad36d217f7a54b63d18"],
+            assets: [
+                "0x0e186357c323c806c1efdad36d217f7a54b63d18",
+                "0x0000000000000000000000000000000000000000",
+            ],
         },
         {
             from: {
@@ -378,7 +381,10 @@ const registry = {
                 kind: "ethereum",
                 id: 1,
             },
-            assets: ["0x0e186357c323c806c1efdad36d217f7a54b63d18"],
+            assets: [
+                "0x0e186357c323c806c1efdad36d217f7a54b63d18",
+                "0x0000000000000000000000000000000000000000",
+            ],
         },
         {
             from: {
@@ -580,6 +586,28 @@ const registry = {
         {
             from: {
                 kind: "polkadot",
+                id: 3397,
+            },
+            to: {
+                kind: "ethereum_l2",
+                id: 10,
+            },
+            assets: ["0x0000000000000000000000000000000000000000"],
+        },
+        {
+            from: {
+                kind: "ethereum_l2",
+                id: 10,
+            },
+            to: {
+                kind: "polkadot",
+                id: 3397,
+            },
+            assets: ["0x0000000000000000000000000000000000000000"],
+        },
+        {
+            from: {
+                kind: "polkadot",
                 id: 1000,
             },
             to: {
@@ -640,6 +668,28 @@ const registry = {
         {
             from: {
                 kind: "polkadot",
+                id: 3397,
+            },
+            to: {
+                kind: "ethereum_l2",
+                id: 8453,
+            },
+            assets: ["0x0000000000000000000000000000000000000000"],
+        },
+        {
+            from: {
+                kind: "ethereum_l2",
+                id: 8453,
+            },
+            to: {
+                kind: "polkadot",
+                id: 3397,
+            },
+            assets: ["0x0000000000000000000000000000000000000000"],
+        },
+        {
+            from: {
+                kind: "polkadot",
                 id: 1000,
             },
             to: {
@@ -696,6 +746,28 @@ const registry = {
                 "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
                 "0x0000000000000000000000000000000000000000",
             ],
+        },
+        {
+            from: {
+                kind: "polkadot",
+                id: 3397,
+            },
+            to: {
+                kind: "ethereum_l2",
+                id: 42161,
+            },
+            assets: ["0x0000000000000000000000000000000000000000"],
+        },
+        {
+            from: {
+                kind: "ethereum_l2",
+                id: 42161,
+            },
+            to: {
+                kind: "polkadot",
+                id: 3397,
+            },
+            assets: ["0x0000000000000000000000000000000000000000"],
         },
     ],
     registry: {
@@ -2206,11 +2278,11 @@ const registry = {
                     hasTxPaymentApi: true,
                     hasDryRunRpc: true,
                     hasDotBalance: true,
-                    hasEthBalance: false,
+                    hasEthBalance: true,
                     hasXcmPaymentApi: true,
-                    supportsAliasOrigin: false,
-                    xcmVersion: "v4",
-                    supportsV2: false,
+                    supportsAliasOrigin: true,
+                    xcmVersion: "v5",
+                    supportsV2: true,
                 },
                 info: {
                     tokenSymbols: "DOTON",
@@ -2220,7 +2292,7 @@ const registry = {
                     accountType: "AccountId32",
                     name: "JAMTON",
                     specName: "jamton-runtime",
-                    specVersion: 1160220,
+                    specVersion: 1180260,
                 },
                 assets: {
                     "0x0e186357c323c806c1efdad36d217f7a54b63d18": {
@@ -2231,8 +2303,16 @@ const registry = {
                         decimals: 18,
                         isSufficient: true,
                     },
+                    "0x0000000000000000000000000000000000000000": {
+                        token: "0x0000000000000000000000000000000000000000",
+                        name: "Ether",
+                        minimumBalance: 5000000000000n,
+                        symbol: "ETH",
+                        decimals: 18,
+                        isSufficient: true,
+                    },
                 },
-                estimatedExecutionFeeDOT: 625000000n,
+                estimatedExecutionFeeDOT: 568181818n,
                 estimatedDeliveryFeeDOT: 307100000n,
             },
         },

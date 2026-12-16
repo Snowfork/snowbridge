@@ -116,7 +116,7 @@ const SNOWBRIDGE_ENV: { [env: string]: Environment } = {
         beefyContract: "0xbcbebc20a0fdf9efd53b5852a71869b0cf25283f",
         assetHubParaId: 1000,
         bridgeHubParaId: 1002,
-        v2_parachains: [1000, 2034],
+        v2_parachains: [1000, 2034, 3397],
         indexerGraphQlUrl: "https://subsquid.snowbridge.network/graphql",
         forkedProviderUrl: "https://fork-mainnet.snowbridge.network",
         kusama: {
