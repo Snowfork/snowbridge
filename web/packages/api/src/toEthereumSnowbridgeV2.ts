@@ -449,12 +449,12 @@ const estimateEthereumExecutionFees = async <T extends EthereumProviderTypes>(
     const ethereumChain = registry.ethereumChains[`ethereum_${registry.ethChainId}`]
     const feeData = await context.ethereumProvider.getFeeData(ethereum)
     const gasPrice = feeData.gasPrice ?? 2_000_000_000n
-    const twoPhaseSubmitGas = ethereumChain.twoPhaseSubmitGas ?? 1_000_000n
-    const submitFiatShamirGas = ethereumChain.submitFiatShamirGas ?? 2_000_000n
+    const twoPhaseSubmitGas = ethereumChain.twoPhaseSubmitGas ?? 1_900_000n
+    const submitFiatShamirGas = ethereumChain.submitFiatShamirGas ?? 4_300_000n
     const consensusUpdateGas = options?.accelerated ? submitFiatShamirGas : twoPhaseSubmitGas
     const messageVerificationGas = ethereumChain.baseVerificationGas ?? 120_000n
     const dispatchGas = ethereumChain.baseDispatchGas ?? 80_000n
-    const tokenDeliveryGas = tokenErcMetadata.deliveryGas ?? 100_000n
+    const tokenDeliveryGas = tokenErcMetadata.deliveryGas ?? 250_000n
     const contractCallGas = options?.contractCall?.gas ?? 0n
     const totalGas =
         consensusUpdateGas +

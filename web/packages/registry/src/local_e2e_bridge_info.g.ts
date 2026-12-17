@@ -58,6 +58,7 @@ const registry = {
                         name: "Ether",
                         symbol: "ETH",
                         decimals: 18,
+                        deliveryGas: 250000n,
                     },
                 },
                 key: "ethereum_11155111",
