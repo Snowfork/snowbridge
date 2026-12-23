@@ -8,7 +8,7 @@ The BridgeHub pallet that uses `pq-proofs/light-client` is in [polkadot-sdk, bra
 |---|---|
 | `pq-proofs/light-client` | The verification rules (`no_std`), shared with the pallet |
 | `pq-proofs/tool` | Builds the proofs and updates; tampering and reorg tests; mainnet vote check (`participation`) |
-| `pq-proofs/relayer` | The relayer; `local.sh` runs it with a local BridgeHub, `outage.sh` takes validators offline |
+| `pq-proofs/relayer` | The relayer; `local.sh` runs it with a local BridgeHub, `public.sh` follows the public orb-devnet-0 instead; `outage.sh` takes validators offline |
 | `pq-proofs/fixtures` | Updates from a real devnet, used by the tests here and in the pallet |
 | `pq-proofs/bench`, `pq-proofs/wasm` | Timing of a whole update, native and in WebAssembly |
 | `xmss-verify` | leanXMSS signature checks for one slot, and their timing |
@@ -32,6 +32,13 @@ export PQ_OUT=$PWD/relayers-pq/out
   CARGO_TARGET_DIR=$PQ_OUT/sdk-target cargo build --locked --release -p polkadot-omni-node -p staging-chain-spec-builder -p bridge-hub-westend-runtime)
 relayers-pq/orb-devnet-0/run.sh small-core      # then wait for finality, about 20 minutes
 relayers-pq/pq-proofs/relayer/local.sh          # logs and submitted.jsonl in $PQ_OUT/relayer
+```
+
+To use the public orb-devnet-0, with its 7,168-member core, no local devnet is needed. Build the vote check with `cargo build --release -p pq-proofs --example slots`, in the same target folder.
+
+```sh
+relayers-pq/pq-proofs/relayer/public.sh         # logs in $PQ_OUT/public
+relayers-pq/pq-proofs/relayer/public.sh slots   # share of stake that voted, slot by slot
 ```
 
 The mainnet-sized benchmark and runtime test need a mainnet beacon state (Fulu, SSZ):
