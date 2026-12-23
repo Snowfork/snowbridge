@@ -1,0 +1,16 @@
+[package]
+name = "pq-relayer"
+version = "0.1.0"
+edition = "2024"
+publish = false
+[dependencies]
+pq-light-client = { path = "../light-client", features = ["std"] }
+pq-proofs = { path = "../tool" }
+codec = { package = "parity-scale-codec", version = "3", features = ["derive"] }
+hex = "0.4"
+reqwest = { version = "0.12", default-features = false, features = ["blocking"] }
+serde_json = "1"
+sp-crypto-hashing = "0.1"
+subxt = "0.44.2"
+subxt-signer = "0.44.2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }

@@ -1,0 +1,9 @@
+[package]
+name = "light-client-bench"
+version = "0.1.0"
+edition = "2024"
+publish = false
+[dependencies]
+wasmtime = { version = "36", default-features = false, features = ["cranelift", "runtime"] }
+pq-light-client = { path = "../light-client", features = ["std"] }
+codec = { package = "parity-scale-codec", version = "3" }

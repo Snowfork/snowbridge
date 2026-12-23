@@ -1,0 +1,6 @@
+[workspace]
+members = ["light-client", "tool", "relayer", "bench"]
+exclude = ["wasm"]
+resolver = "3"
+[profile.release]
+debug = 1
