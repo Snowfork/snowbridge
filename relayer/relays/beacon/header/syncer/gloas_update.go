@@ -18,6 +18,7 @@ import (
 	"github.com/snowfork/snowbridge/relayer/relays/beacon/execution"
 	"github.com/snowfork/snowbridge/relayer/relays/beacon/header/syncer/api"
 	"github.com/snowfork/snowbridge/relayer/relays/beacon/header/syncer/scale"
+	"github.com/snowfork/snowbridge/relayer/relays/beacon/state"
 )
 
 func (s *Syncer) getGloasHeaderUpdate(blockRoot common.Hash, header api.BeaconHeader, checkpoint *cache.Proof) (scale.HeaderUpdatePayload, error) {
@@ -30,22 +31,20 @@ func (s *Syncer) getGloasHeaderUpdate(blockRoot common.Hash, header api.BeaconHe
 		return scale.HeaderUpdatePayload{}, fmt.Errorf("beacon header to scale: %w", err)
 	}
 
-	block, err := s.Client.GetBeaconBlock(blockRoot)
+	blockBytes, err := s.Client.GetBeaconBlockBytes(blockRoot)
 	if err != nil {
 		return scale.HeaderUpdatePayload{}, fmt.Errorf("fetch block %s: %w", blockRoot, err)
 	}
-	body, err := api.BuildGloasBody(&block.Data.Message.Body)
-	if err != nil {
-		return scale.HeaderUpdatePayload{}, fmt.Errorf("build gloas body: %w", err)
-	}
-
-	leaf, branch, err := body.ExecutionProof()
+	leaf, branch, bodyRoot, err := state.GloasExecutionProof(blockBytes)
 	if err != nil {
 		return scale.HeaderUpdatePayload{}, fmt.Errorf("gloas execution proof: %w", err)
 	}
+	// A body layout that does not match the network's gives a proof the light client rejects
+	// without saying why, so fail here instead.
+	if header.BodyRoot != bodyRoot {
+		return scale.HeaderUpdatePayload{}, fmt.Errorf("body root mismatch for block %s: header has %s, computed %s", blockRoot, header.BodyRoot, common.Hash(bodyRoot))
+	}
 
-	// The proven leaf is the execution block hash, so this is also a check that the body was
-	// built correctly: a header that hashes to it cannot have come from anywhere else.
 	headerRLP, err := execution.FetchHeaderRLP(context.Background(), s.executionClient, common.BytesToHash(leaf[:]))
 	if err != nil {
 		return scale.HeaderUpdatePayload{}, fmt.Errorf("execution header for %s: %w", common.BytesToHash(leaf[:]), err)

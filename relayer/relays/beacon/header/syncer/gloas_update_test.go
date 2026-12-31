@@ -8,7 +8,6 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/snowfork/snowbridge/relayer/relays/beacon/execution"
-	"github.com/snowfork/snowbridge/relayer/relays/beacon/header/syncer/api"
 	"github.com/snowfork/snowbridge/relayer/relays/beacon/state"
 )
 
@@ -17,24 +16,11 @@ import (
 // execution node. The proof is only sound if they meet, and nothing in either package checks
 // that on its own. Both fixtures are slot 115968 of the Platåberget Gloas testnet.
 func TestGloasProofLeafIsTheSubmittedExecutionHeader(t *testing.T) {
-	blockJSON, err := os.ReadFile("api/testdata/block_gloas_115968.json")
+	blockSSZ, err := os.ReadFile("../../state/testdata/block_gloas_115968.ssz")
 	if err != nil {
 		t.Fatalf("read block fixture: %v", err)
 	}
-	var block api.BeaconBlockResponse
-	if err := json.Unmarshal(blockJSON, &block); err != nil {
-		t.Fatalf("unmarshal block fixture: %v", err)
-	}
-
-	body, err := api.BuildGloasBody(&block.Data.Message.Body)
-	if err != nil {
-		t.Fatalf("build body: %v", err)
-	}
-	bodyRoot, err := body.HashTreeRoot()
-	if err != nil {
-		t.Fatalf("body root: %v", err)
-	}
-	leaf, branch, err := body.ExecutionProof()
+	leaf, branch, bodyRoot, err := state.GloasExecutionProof(blockSSZ)
 	if err != nil {
 		t.Fatalf("execution proof: %v", err)
 	}
