@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/snowfork/snowbridge/relayer/relays/beacon/protocol"
@@ -48,15 +50,24 @@ type Store struct {
 	maxEntries uint64
 	db         *sql.DB
 	protocol   protocol.Protocol
+	mu         *sync.Mutex
 }
 
 func New(location string, maxEntries uint64, protocol protocol.Protocol) Store {
 	return Store{
-		location,
-		maxEntries,
-		nil,
-		protocol,
+		location:   location,
+		maxEntries: maxEntries,
+		protocol:   protocol,
+		mu:         &sync.Mutex{},
 	}
+}
+
+func (s *Store) lock() func() {
+	if s.mu == nil {
+		return func() {}
+	}
+	s.mu.Lock()
+	return s.mu.Unlock
 }
 
 func (s *Store) Connect() error {
@@ -151,7 +162,20 @@ func (s *Store) GetBeaconStateData(slot uint64) ([]byte, error) {
 }
 
 func (s *Store) WriteEntry(attestedSlot, finalizedSlot uint64, attestedStateData, finalizedStateData []byte) error {
-	err := s.writeStateFile(attestedSlot, attestedStateData)
+	unlock := s.lock()
+	defer unlock()
+
+	// Skip before writing files: storeUpdate uses INSERT OR IGNORE on finalized_slot UNIQUE,
+	// so writing a different attestedSlot for an existing finalizedSlot would leak an orphan .ssz file.
+	exists, err := s.hasFinalizedSlot(finalizedSlot)
+	if err != nil {
+		return err
+	}
+	if exists {
+		return nil
+	}
+
+	err = s.writeStateFile(attestedSlot, attestedStateData)
 	if err != nil {
 		return err
 	}
@@ -164,6 +188,18 @@ func (s *Store) WriteEntry(attestedSlot, finalizedSlot uint64, attestedStateData
 	finalizedSyncPeriod := s.protocol.ComputeSyncPeriodAtSlot(finalizedSlot)
 
 	return s.storeUpdate(attestedSlot, finalizedSlot, attestedSyncPeriod, finalizedSyncPeriod)
+}
+
+func (s *Store) hasFinalizedSlot(finalizedSlot uint64) (bool, error) {
+	var exists int
+	err := s.db.QueryRow(`SELECT 1 FROM beacon_state WHERE finalized_slot = ? LIMIT 1`, finalizedSlot).Scan(&exists)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("check existing finalized slot: %w", err)
+	}
+	return true, nil
 }
 
 func (s *Store) ListBeaconStates() ([]BeaconState, error) {
@@ -252,12 +288,15 @@ func (s *Store) StateFileExists(filename string) bool {
 }
 
 func (s *Store) PruneOldStates() ([]uint64, error) {
+	unlock := s.lock()
+	defer unlock()
+
 	selectSQL := fmt.Sprintf(`
-	SELECT id, attested_slot, finalized_slot, attested_sync_period, finalized_sync_period, attested_state_filename, finalized_state_filename
+	SELECT attested_slot, finalized_slot
 	FROM beacon_state
 	WHERE id NOT IN (
 		SELECT id FROM beacon_state
-		ORDER BY attested_slot DESC
+		ORDER BY attested_slot DESC, id DESC
 		LIMIT %d
 	)`, s.maxEntries)
 
@@ -265,45 +304,109 @@ func (s *Store) PruneOldStates() ([]uint64, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to select oldest entries: %w", err)
 	}
-	defer rows.Close()
 
-	var deleteSlots []uint64
+	var candidateSlots []uint64
 	for rows.Next() {
-		var entry BeaconState
-		if err := rows.Scan(&entry.ID, &entry.AttestedSlot, &entry.FinalizedSlot, &entry.AttestedSyncPeriod, &entry.FinalizedSyncPeriod, &entry.AttestedStateFilename, &entry.FinalizedStateFilename); err != nil {
+		var attestedSlot, finalizedSlot uint64
+		if err := rows.Scan(&attestedSlot, &finalizedSlot); err != nil {
+			rows.Close()
 			return nil, fmt.Errorf("failed to scan row: %w", err)
 		}
-		deleteSlots = append(deleteSlots, entry.AttestedSlot)
-		deleteSlots = append(deleteSlots, entry.FinalizedSlot)
+		candidateSlots = append(candidateSlots, attestedSlot, finalizedSlot)
 	}
 	if err := rows.Err(); err != nil {
+		rows.Close()
 		return nil, fmt.Errorf("error iterating rows: %w", err)
 	}
+	rows.Close()
 
-	for _, slot := range deleteSlots {
-		err := s.DeleteStateFile(fmt.Sprintf(BeaconStateFilename, slot))
-		if err != nil {
-			return nil, err
-		}
-	}
-
-	// Then, delete those rows
 	pruneSQL := fmt.Sprintf(`
 		DELETE FROM beacon_state
-		WHERE id IN (
+		WHERE id NOT IN (
 			SELECT id FROM beacon_state
-			WHERE id NOT IN (
-				SELECT id FROM beacon_state
-				ORDER BY timestamp DESC
-				LIMIT %d
-			)
+			ORDER BY attested_slot DESC, id DESC
+			LIMIT %d
 		)`, s.maxEntries)
-	_, err = s.db.Exec(pruneSQL)
-	if err != nil {
+	if _, err := s.db.Exec(pruneSQL); err != nil {
 		return nil, fmt.Errorf("failed to prune oldest entries: %w", err)
 	}
 
-	return deleteSlots, nil
+	retainedFiles, err := s.retainedStateFiles()
+	if err != nil {
+		return nil, err
+	}
+
+	var deletedSlots []uint64
+	seenDeleted := make(map[uint64]struct{}, len(candidateSlots))
+	for _, slot := range candidateSlots {
+		filename := fmt.Sprintf(BeaconStateFilename, slot)
+		if _, keep := retainedFiles[filename]; keep {
+			continue
+		}
+		if _, done := seenDeleted[slot]; done {
+			continue
+		}
+		if err := s.DeleteStateFile(filename); err != nil {
+			return nil, err
+		}
+		seenDeleted[slot] = struct{}{}
+		deletedSlots = append(deletedSlots, slot)
+	}
+
+	if err := s.removeOrphanStateFiles(retainedFiles); err != nil {
+		return nil, err
+	}
+
+	return deletedSlots, nil
+}
+
+func (s *Store) retainedStateFiles() (map[string]struct{}, error) {
+	rows, err := s.db.Query(`SELECT attested_state_filename, finalized_state_filename FROM beacon_state`)
+	if err != nil {
+		return nil, fmt.Errorf("query retained state files: %w", err)
+	}
+	defer rows.Close()
+
+	retained := make(map[string]struct{})
+	for rows.Next() {
+		var attestedFile, finalizedFile string
+		if err := rows.Scan(&attestedFile, &finalizedFile); err != nil {
+			return nil, fmt.Errorf("scan retained state files: %w", err)
+		}
+		retained[attestedFile] = struct{}{}
+		retained[finalizedFile] = struct{}{}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate retained state files: %w", err)
+	}
+	return retained, nil
+}
+
+func (s *Store) removeOrphanStateFiles(retained map[string]struct{}) error {
+	statesDir := filepath.Join(s.location, BeaconStateDir)
+	entries, err := os.ReadDir(statesDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("read states dir: %w", err)
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if !strings.HasPrefix(name, "beacon_state_") || !strings.HasSuffix(name, ".ssz") {
+			continue
+		}
+		if _, keep := retained[name]; keep {
+			continue
+		}
+		if err := s.DeleteStateFile(name); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func createBeaconStateDir(dirPath string) error {

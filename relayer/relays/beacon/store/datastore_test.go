@@ -218,3 +218,79 @@ func TestFindBeaconStateWithinRange(t *testing.T) {
 	require.Equal(t, int(pair1AttestedSlot), int(beaconData.AttestedSlot))
 	require.Equal(t, int(pair1FinalizedSlot), int(beaconData.FinalizedSlot))
 }
+
+func newTempTestStore(t *testing.T, maxEntries uint64) Store {
+	t.Helper()
+	p := protocol.New(config.SpecSettings{
+		SlotsInEpoch:                 32,
+		EpochsPerSyncCommitteePeriod: 256,
+		ForkVersions:                 config.ForkVersions{Deneb: 0, Electra: 800000},
+	}, MaxRedundancy)
+	s := New(t.TempDir(), maxEntries, *p)
+	require.NoError(t, s.Connect())
+	t.Cleanup(func() { s.Close() })
+	return s
+}
+
+func TestWriteEntrySkipsDuplicateFinalizedSlotWithoutOrphanFile(t *testing.T) {
+	s := newTempTestStore(t, 10)
+
+	require.NoError(t, s.WriteEntry(1064, 1000, []byte("att-1"), []byte("fin-1")))
+	// Periodic saver writes a different attested slot for the same finalized slot.
+	require.NoError(t, s.WriteEntry(1073, 1000, []byte("att-dup"), []byte("fin-1")))
+
+	require.True(t, s.StateFileExists(fmt.Sprintf(BeaconStateFilename, 1064)))
+	require.True(t, s.StateFileExists(fmt.Sprintf(BeaconStateFilename, 1000)))
+	require.False(t, s.StateFileExists(fmt.Sprintf(BeaconStateFilename, 1073)),
+		"duplicate finalized_slot must not leave an unreferenced attested state file on disk")
+}
+
+func TestPruneOldStatesPreservesSharedFilesAndRemovesOrphans(t *testing.T) {
+	s := newTempTestStore(t, 2)
+
+	// Overlapping epochs: row 1 attested (1064) == row 3 finalized (1064).
+	require.NoError(t, s.WriteEntry(1064, 1000, []byte("s1064"), []byte("s1000")))
+	require.NoError(t, s.WriteEntry(1096, 1032, []byte("s1096"), []byte("s1032")))
+	require.NoError(t, s.WriteEntry(1128, 1064, []byte("s1128"), []byte("s1064")))
+
+	// Plant a pre-existing orphan file on disk.
+	orphan := fmt.Sprintf(BeaconStateFilename, 999999)
+	require.NoError(t, os.WriteFile(s.stateFileLocation(orphan), []byte("orphan"), 0644))
+
+	deleted, err := s.PruneOldStates()
+	require.NoError(t, err)
+	require.Equal(t, []uint64{1000}, deleted)
+
+	// Shared slot 1064 must stay readable for retained row 3; unreferenced 1000 and orphan must be gone.
+	require.False(t, s.StateFileExists(fmt.Sprintf(BeaconStateFilename, 1000)))
+	require.False(t, s.StateFileExists(orphan))
+	data, err := s.GetBeaconStateData(1064)
+	require.NoError(t, err)
+	require.Equal(t, []byte("s1064"), data)
+}
+
+func TestPruneOldStatesUsesAttestedSlotOrderConsistently(t *testing.T) {
+	s := newTempTestStore(t, 2)
+
+	// Insert higher attested slot earlier, then an older attested slot later (newer timestamp).
+	require.NoError(t, s.WriteEntry(2064, 2000, []byte("s2064"), []byte("s2000")))
+	require.NoError(t, s.WriteEntry(2128, 2064, []byte("s2128"), []byte("s2064")))
+	_, err := s.db.Exec(`UPDATE beacon_state SET timestamp = 100 WHERE finalized_slot IN (2000, 2064)`)
+	require.NoError(t, err)
+	require.NoError(t, s.WriteEntry(1064, 1000, []byte("s1064"), []byte("s1000")))
+	_, err = s.db.Exec(`UPDATE beacon_state SET timestamp = 200 WHERE finalized_slot = 1000`)
+	require.NoError(t, err)
+
+	deleted, err := s.PruneOldStates()
+	require.NoError(t, err)
+	require.Equal(t, []uint64{1064, 1000}, deleted)
+
+	rows, err := s.ListBeaconStates()
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+	require.Equal(t, uint64(2064), rows[0].AttestedSlot)
+	require.Equal(t, uint64(2128), rows[1].AttestedSlot)
+	require.True(t, s.StateFileExists(fmt.Sprintf(BeaconStateFilename, 2000)))
+	require.True(t, s.StateFileExists(fmt.Sprintf(BeaconStateFilename, 2064)))
+	require.True(t, s.StateFileExists(fmt.Sprintf(BeaconStateFilename, 2128)))
+}

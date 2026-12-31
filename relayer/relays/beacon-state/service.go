@@ -60,7 +60,8 @@ func (s *Service) Start(ctx context.Context, eg *errgroup.Group) error {
 	s.store = &st
 
 	// Initialize beacon API client
-	beaconAPI := api.NewBeaconClient(s.config.Beacon.ParseEndpoints())
+	beaconAPI := api.NewBeaconClient(s.config.Beacon.ParseEndpoints()).
+		WithArchiveEndpoints(s.config.Beacon.ParseArchiveEndpoints())
 
 	// Initialize syncer without state service (this IS the state service)
 	// The syncer will fall back to beacon API directly

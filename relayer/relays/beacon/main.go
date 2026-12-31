@@ -57,7 +57,8 @@ func (r *Relay) Start(ctx context.Context, eg *errgroup.Group) error {
 		return err
 	}
 
-	beaconAPI := api.NewBeaconClient(r.config.Source.Beacon.ParseEndpoints())
+	beaconAPI := api.NewBeaconClient(r.config.Source.Beacon.ParseEndpoints()).
+		WithArchiveEndpoints(r.config.Source.Beacon.ParseArchiveEndpoints())
 
 	var stateServiceClient syncer.StateServiceClient
 	if r.config.Source.Beacon.StateServiceEndpoint != "" {

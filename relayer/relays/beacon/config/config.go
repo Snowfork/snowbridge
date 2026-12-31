@@ -44,6 +44,7 @@ type DataStore struct {
 
 type BeaconConfig struct {
 	Endpoint             string       `mapstructure:"endpoint"`
+	ArchiveEndpoints     string       `mapstructure:"archiveEndpoints"`
 	StateServiceEndpoint string       `mapstructure:"stateServiceEndpoint"`
 	Spec                 SpecSettings `mapstructure:"spec"`
 	DataStore            DataStore    `mapstructure:"datastore"`
@@ -131,6 +132,10 @@ func (b BeaconConfig) validateCommon() error {
 
 func (b BeaconConfig) ParseEndpoints() []string {
 	return config.ParseEndpoints(b.Endpoint)
+}
+
+func (b BeaconConfig) ParseArchiveEndpoints() []string {
+	return config.ParseEndpoints(b.ArchiveEndpoints)
 }
 
 func (p ParachainConfig) ParseEndpoints() []string {

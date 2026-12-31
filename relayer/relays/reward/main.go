@@ -124,7 +124,8 @@ func (r *Relay) Start(ctx context.Context, eg *errgroup.Group) error {
 
 	p := protocol.New(r.config.Source.Beacon.Spec, r.config.Sink.Parachain.HeaderRedundancy)
 
-	beaconAPI := api.NewBeaconClient(r.config.Source.Beacon.ParseEndpoints())
+	beaconAPI := api.NewBeaconClient(r.config.Source.Beacon.ParseEndpoints()).
+		WithArchiveEndpoints(r.config.Source.Beacon.ParseArchiveEndpoints())
 
 	stateServiceClient := beaconstate.NewClient(r.config.Source.Beacon.StateServiceEndpoint)
 	log.WithField("endpoint", r.config.Source.Beacon.StateServiceEndpoint).Info("Using beacon state service for proof generation")
