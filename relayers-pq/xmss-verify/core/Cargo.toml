@@ -1,0 +1,9 @@
+[package]
+name = "slot-verify"
+version = "0.1.0"
+edition = "2024"
+publish = false
+[dependencies]
+# Same leanVM 0.24 revision as sigp/lighthouse@orb-devnet-0.
+lean_xmss = { git = "https://github.com/leanEthereum/leanVM", rev = "bf2fbc09607809b6f000755e0a2d435c1005b074", default-features = false }
+sha2 = { version = "0.10", default-features = false }

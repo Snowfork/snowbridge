@@ -1,0 +1,39 @@
+# From ethereum-package@c1cf0202 .github/tests/orb-devnet-0.yaml, with images pinned by digest.
+participants:
+  - el_type: geth
+    el_image: ethpandaops/geth:hegota-devnet-0@sha256:f8e3ba8e3267a0676700d606578bf4a9f571c974c653e8628884cc609d26f176
+    cl_type: lodestar
+    supernode: true
+    validator_count: 32
+    cl_image: ethpandaops/lodestar:orb-devnet-0@sha256:3efca2a0d6d49d7c767bf47dabbe96d698816ab3c5928fa8c19a7eb3357a1d92
+  - el_type: geth
+    el_image: ethpandaops/geth:hegota-devnet-0@sha256:f8e3ba8e3267a0676700d606578bf4a9f571c974c653e8628884cc609d26f176
+    cl_type: lighthouse
+    supernode: true
+    validator_count: 32
+    cl_image: ethpandaops/lighthouse:orb-devnet-0@sha256:1d92ddbcb5fe469bbea33912efeed0dfb0d3cc1fa4da199c2fe77bbacef548ba
+  - el_type: geth
+    el_image: ethpandaops/geth:hegota-devnet-0@sha256:f8e3ba8e3267a0676700d606578bf4a9f571c974c653e8628884cc609d26f176
+    cl_type: prysm
+    supernode: true
+    validator_count: 32
+    cl_image: ethpandaops/prysm-beacon-chain:orb-devnet-0-minimal@sha256:b4d1a63ad55179e565b6e53aa4e18d39f3366d5df5429c5bef2c2c0042bf5966
+    vc_image: ethpandaops/prysm-validator:orb-devnet-0-minimal@sha256:6aa3a9cc2518b59aea9da7513d2f72189802be3efbfea11eb75611b7221c01ec
+  - el_type: geth
+    el_image: ethpandaops/geth:hegota-devnet-0@sha256:f8e3ba8e3267a0676700d606578bf4a9f571c974c653e8628884cc609d26f176
+    cl_type: teku
+    supernode: true
+    validator_count: 32
+    cl_image: ethpandaops/teku:orb-devnet-0@sha256:a646af4ec14cd4b1f0612ab1fb6f76bf3a1b46af6c771a43ac38146bfb3110df
+
+network_params:
+  preset: minimal
+  gloas_fork_epoch: 0
+  heze_fork_epoch: 0
+  pq_fork_epoch: 0
+  genesis_delay: 120
+  withdrawal_type: "0x02"
+  validator_balance_tiers: "1000-2000:1,32-100:2"
+
+additional_services:
+  - dora

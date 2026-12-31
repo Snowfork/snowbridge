@@ -1,0 +1,16 @@
+[package]
+name = "pq-light-client"
+version = "0.1.0"
+edition = "2024"
+publish = false
+[features]
+# The final binary supplies SHA-256 (see `merkle::sha256`), so a runtime can use its host function.
+host-hash = []
+std = ["dep:serde", "dep:hex", "codec/std", "scale-info/std"]
+[dependencies]
+slot-verify = { path = "../../xmss-verify/core" }
+codec = { package = "parity-scale-codec", version = "3", default-features = false, features = ["derive", "max-encoded-len"] }
+scale-info = { version = "2", default-features = false, features = ["derive"] }
+sha2 = { version = "0.10", default-features = false }
+serde = { version = "1", features = ["derive"], optional = true }
+hex = { version = "0.4", optional = true }
