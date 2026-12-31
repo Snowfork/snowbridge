@@ -168,7 +168,7 @@ func (r *Relay) collectV1Piggybacks(
 			log.WithError(err).WithField("nonce", ev.Nonce).Warn("[instant-eth] V1 sender lookup failed; stopping contiguous collect")
 			break
 		}
-		destination, err := r.v1DestinationSS58(ev)
+		destination, err := r.v1DestinationAddress(ev)
 		if err != nil {
 			log.WithError(err).WithField("nonce", ev.Nonce).Warn("[instant-eth] V1 destination decode failed; stopping contiguous collect")
 			break
@@ -229,15 +229,19 @@ func (r *Relay) collectV1Piggybacks(
 	return out, nil
 }
 
-// v1DestinationSS58 extracts the V1 payload destination as an SS58 address for OFAC
-// (same as legacy ethereum getTransactionDestination). Empty when the command has none.
-func (r *Relay) v1DestinationSS58(ev *contractsv1.GatewayOutboundMessageAccepted) (string, error) {
+// v1DestinationAddress extracts the V1 payload destination for OFAC screening:
+// 20-byte Account20 destinations stay as 0x-prefixed hex; 32-byte Account32
+// destinations are SS58-encoded. Empty when the command has no destination.
+func (r *Relay) v1DestinationAddress(ev *contractsv1.GatewayOutboundMessageAccepted) (string, error) {
 	destination, err := parachain.GetDestination(ev.Payload)
 	if err != nil {
 		return "", fmt.Errorf("decode V1 destination: %w", err)
 	}
 	if destination == "" {
 		return "", nil
+	}
+	if common.IsHexAddress(destination) {
+		return destination, nil
 	}
 	destinationSS58, err := parachain.SS58Encode(destination, r.config.Sink.SS58Prefix)
 	if err != nil {
