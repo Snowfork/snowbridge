@@ -152,14 +152,6 @@ func (w *Withdrawal) hashTreeRoot() [32]byte {
 		u64Root(w.Amount))
 }
 
-// bidSSZ is ExecutionPayloadBid without methods so dynamic-ssz does not recurse
-// through hashTreeRoot when building nested roots.
-type bidSSZ ExecutionPayloadBid
-
-func (b *ExecutionPayloadBid) hashTreeRoot() ([32]byte, error) {
-	return gloasSSZ.HashTreeRoot((*bidSSZ)(b))
-}
-
 // stateSSZ is BeaconStateGloas without methods so dynamic-ssz does not recurse
 // through HashTreeRoot / GetTree.
 type stateSSZ BeaconStateGloas

@@ -1,7 +1,6 @@
 package api
 
 import (
-	"encoding/json"
 	"fmt"
 	"strconv"
 
@@ -74,15 +73,6 @@ type BeaconBlockResponseBody struct {
 		} `json:"message"`
 		Signature string `json:"signature"`
 	} `json:"signed_execution_payload_bid,omitempty"`
-	// PayloadAttestations and ParentExecutionRequests are new in Gloas.
-	PayloadAttestations     []PayloadAttestationResponse `json:"payload_attestations"`
-	ParentExecutionRequests *struct {
-		Deposits        []json.RawMessage `json:"deposits"`
-		Withdrawals     []json.RawMessage `json:"withdrawals"`
-		Consolidations  []json.RawMessage `json:"consolidations"`
-		BuilderDeposits []json.RawMessage `json:"builder_deposits"`
-		BuilderExits    []json.RawMessage `json:"builder_exits"`
-	} `json:"parent_execution_requests,omitempty"`
 	ExecutionPayload struct {
 		ParentHash    string               `json:"parent_hash"`
 		FeeRecipient  string               `json:"fee_recipient"`
@@ -433,16 +423,4 @@ func (c CheckpointResponse) ToScale() (scale.Checkpoint, error) {
 		Epoch: types.NewU64(epoch),
 		Root:  types.NewH256(common.HexToHash(c.Root).Bytes()),
 	}, nil
-}
-
-// PayloadAttestationResponse is the Gloas payload timeliness attestation.
-type PayloadAttestationResponse struct {
-	AggregationBits string `json:"aggregation_bits"`
-	Data            struct {
-		BeaconBlockRoot   string `json:"beacon_block_root"`
-		Slot              string `json:"slot"`
-		PayloadPresent    bool   `json:"payload_present"`
-		BlobDataAvailable bool   `json:"blob_data_available"`
-	} `json:"data"`
-	Signature string `json:"signature"`
 }
