@@ -205,3 +205,40 @@ func (co *Connection) GenerateSubmitMessagePayload(payload *MessageV3) (interfac
 	// error). Always submit the V3 shape that matches EventProof.
 	return ConvertToV3Message(payload)
 }
+
+const fetchKeysPageSize uint32 = 200
+
+type pagedKeyFetcher func(prefix types.StorageKey, count uint32, startKey *types.StorageKey) ([]types.StorageKey, error)
+
+func fetchKeysPaged(prefix types.StorageKey, pageSize uint32, fetch pagedKeyFetcher) ([]types.StorageKey, error) {
+	var startKey *types.StorageKey
+	var results []types.StorageKey
+	for {
+		page, err := fetch(prefix, pageSize, startKey)
+		if err != nil {
+			return nil, err
+		}
+		results = append(results, page...)
+		if uint32(len(page)) < pageSize {
+			break
+		}
+		last := page[len(page)-1]
+		startKey = &last
+	}
+	return results, nil
+}
+
+// FetchKeys uses state_getKeysPaged because public RPCs reject state_getKeys as unsafe.
+func (co *Connection) FetchKeys(keyPrefix types.StorageKey, blockHash types.Hash) ([]types.StorageKey, error) {
+	return fetchKeysPaged(keyPrefix, fetchKeysPageSize, func(prefix types.StorageKey, count uint32, startKey *types.StorageKey) ([]types.StorageKey, error) {
+		return co.API().RPC.State.GetKeysPaged(prefix, count, startKey, blockHash)
+	})
+}
+
+func (co *Connection) FetchKeysLatest(keyPrefix types.StorageKey) ([]types.StorageKey, error) {
+	latestHash, err := co.API().RPC.Chain.GetBlockHashLatest()
+	if err != nil {
+		return nil, err
+	}
+	return co.FetchKeys(keyPrefix, latestHash)
+}

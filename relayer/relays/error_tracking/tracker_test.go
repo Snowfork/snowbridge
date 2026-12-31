@@ -125,6 +125,13 @@ func TestIsTransientError_DrpcFreePlanRequestTimeoutIsTransient(t *testing.T) {
 	}
 }
 
+func TestIsTransientError_FlashbotsMevShareServiceErrorIsTransient(t *testing.T) {
+	err := errors.New("submit multicall3 aggregate3 via Flashbots: -32000: mev-share service error")
+	if !IsTransientError(err) {
+		t.Fatal("Flashbots mev-share service error must be transient so parachain-v3 does not crash")
+	}
+}
+
 func TestIsStaleMetadataError_OtherErrorsDoNotMatch(t *testing.T) {
 	if IsStaleMetadataError(nil) {
 		t.Fatal("nil must not classify as stale metadata")

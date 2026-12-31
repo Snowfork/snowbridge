@@ -261,7 +261,7 @@ func (r *Relay) findOrderUndelivered(
 	ctx context.Context,
 ) ([]*parachain.PendingOrder, error) {
 	storageKey := types.NewStorageKey(types.CreateStorageKeyPrefix("EthereumOutboundQueueV2", "PendingOrders"))
-	keys, err := r.paraconn.API().RPC.State.GetKeysLatest(storageKey)
+	keys, err := r.paraconn.FetchKeysLatest(storageKey)
 	if err != nil {
 		return nil, fmt.Errorf("fetch nonces from PendingOrders start with key '%v': %w", storageKey, err)
 	}
