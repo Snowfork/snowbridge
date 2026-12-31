@@ -242,7 +242,8 @@ func (r *Relay) Start(ctx context.Context, eg *errgroup.Group) error {
 		CachePath: r.config.OFAC.CachePath,
 	})
 
-	beaconAPI := api.NewBeaconClient(r.config.Source.Beacon.ParseEndpoints())
+	beaconAPI := api.NewBeaconClient(r.config.Source.Beacon.ParseEndpoints()).
+		WithArchiveEndpoints(r.config.Source.Beacon.ParseArchiveEndpoints())
 	r.beaconAPI = beaconAPI
 
 	stateServiceClient := beaconstate.NewClient(r.config.Source.Beacon.StateServiceEndpoint)

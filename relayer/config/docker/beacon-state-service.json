@@ -1,6 +1,7 @@
 {
   "beacon": {
     "endpoint": "${BEACON_ENDPOINT}",
+    "archiveEndpoints": "${BEACON_ARCHIVE_ENDPOINTS}",
     "spec": {
       "syncCommitteeSize": 512,
       "slotsInEpoch": 32,

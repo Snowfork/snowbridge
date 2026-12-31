@@ -171,6 +171,8 @@ var transientPatterns = lowered([]string{
 	"under the free tier",
 	// drpc free plan: HTTP 408 on slow eth_getLogs; retry next interval instead of exiting.
 	"408 request timeout",
+	// Flashbots Protect transient backend error; retry on next BEEFY event.
+	"mev-share service error",
 	// Gas estimator compiled against outdated subxt metadata after AH/BH upgrade
 	// (see IsStaleMetadataError); rebuild image via release-relayer to actually heal.
 	staleCodegenPattern,

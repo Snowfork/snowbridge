@@ -53,19 +53,38 @@ type BeaconAPI interface {
 	SubscribeFinalizedCheckpoint(ctx context.Context) (<-chan FinalizedCheckpointEvent, <-chan error, error)
 }
 
+const archiveFallbackTimeout = 30 * time.Second
+
 type BeaconClient struct {
-	httpClient http.Client
-	endpoints  []string
-	currentIdx int
-	mu         sync.Mutex
+	httpClient       http.Client
+	archiveClient    http.Client
+	endpoints        []string
+	archiveEndpoints []string
+	currentIdx       int
+	mu               sync.Mutex
 }
 
 func NewBeaconClient(endpoints []string) *BeaconClient {
 	return &BeaconClient{
-		httpClient: http.Client{},
-		endpoints:  endpoints,
-		currentIdx: rand.Intn(len(endpoints)),
+		httpClient:    http.Client{},
+		archiveClient: http.Client{Timeout: archiveFallbackTimeout},
+		endpoints:     endpoints,
+		currentIdx:    rand.Intn(len(endpoints)),
 	}
+}
+
+// WithArchiveEndpoints configures optional archive beacon endpoints used only when
+// the primary returns 404 on historical header or block lookups.
+func (b *BeaconClient) WithArchiveEndpoints(endpoints []string) *BeaconClient {
+	var cleaned []string
+	for _, ep := range endpoints {
+		ep = strings.TrimRight(strings.TrimSpace(ep), "/")
+		if ep != "" {
+			cleaned = append(cleaned, ep)
+		}
+	}
+	b.archiveEndpoints = cleaned
+	return b
 }
 
 func (b *BeaconClient) endpoint() string {
@@ -96,6 +115,51 @@ func (b *BeaconClient) switchEndpoint() {
 	b.currentIdx = (b.currentIdx + 1) % len(b.endpoints)
 	log.WithField("endpoint", prev).Warn("Beacon endpoint failed")
 	log.WithField("endpoint", b.endpoints[b.currentIdx]).Info("Switched beacon endpoint")
+}
+
+// Fetches path from the primary beacon endpoint. When allowFallback is true and
+// the primary returns 404 (e.g. a pruned pre-checkpoint slot), tries archiveEndpoints
+// without switching the primary endpoint.
+func (b *BeaconClient) doGetWithArchiveFallback(path, accept string, allowFallback bool) (*http.Response, error) {
+	primaryURL := strings.TrimRight(b.endpoint(), "/") + path
+	req, err := http.NewRequest(http.MethodGet, primaryURL, nil)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", ConstructRequestErrorMessage, err)
+	}
+	req.Header.Set("Accept", accept)
+
+	res, err := b.do(req)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", DoHTTPRequestErrorMessage, err)
+	}
+	if res.StatusCode != http.StatusNotFound || !allowFallback || len(b.archiveEndpoints) == 0 {
+		return res, nil
+	}
+
+	for _, archive := range b.archiveEndpoints {
+		archReq, err := http.NewRequest(http.MethodGet, archive+path, nil)
+		if err != nil {
+			log.WithError(err).WithFields(log.Fields{"endpoint": archive, "path": path}).Warn("Failed to construct beacon archive fallback request")
+			continue
+		}
+		archReq.Header.Set("Accept", accept)
+		archRes, err := b.archiveClient.Do(archReq)
+		if err != nil {
+			log.WithError(err).WithFields(log.Fields{"endpoint": archive, "path": path}).Warn("Beacon archive fallback request failed")
+			continue
+		}
+		if archRes.StatusCode == http.StatusOK {
+			res.Body.Close()
+			log.WithFields(log.Fields{"endpoint": archive, "path": path}).Info("Served pruned beacon resource from archive fallback")
+			return archRes, nil
+		}
+		archRes.Body.Close()
+		if archRes.StatusCode != http.StatusNotFound {
+			log.WithFields(log.Fields{"endpoint": archive, "path": path, "status": archRes.StatusCode}).Warn("Beacon archive fallback returned non-OK status")
+		}
+	}
+
+	return res, nil
 }
 
 func (b *BeaconClient) GetBootstrap(blockRoot common.Hash) (BootstrapResponse, error) {
@@ -217,16 +281,12 @@ func (b *BeaconClient) GetHeaderByBlockRoot(blockRoot common.Hash) (BeaconHeader
 }
 
 func (b *BeaconClient) GetHeader(qualifier string) (BeaconHeader, error) {
-	req, err := http.NewRequest(http.MethodGet, fmt.Sprintf("%s/eth/v1/beacon/headers/%s", b.endpoint(), qualifier), nil)
+	allowFallback := qualifier != "head" && qualifier != "finalized"
+	res, err := b.doGetWithArchiveFallback(fmt.Sprintf("/eth/v1/beacon/headers/%s", qualifier), "application/json", allowFallback)
 	if err != nil {
-		return BeaconHeader{}, fmt.Errorf("%s: %w", ConstructRequestErrorMessage, err)
+		return BeaconHeader{}, err
 	}
-
-	req.Header.Set("accept", "application/json")
-	res, err := b.do(req)
-	if err != nil {
-		return BeaconHeader{}, fmt.Errorf("%s: %w", DoHTTPRequestErrorMessage, err)
-	}
+	defer res.Body.Close()
 
 	if res.StatusCode != http.StatusOK {
 		if res.StatusCode == 404 {
@@ -268,16 +328,11 @@ func (b *BeaconClient) GetHeader(qualifier string) (BeaconHeader, error) {
 }
 
 func (b *BeaconClient) GetBeaconBlockBySlot(slot uint64) (BeaconBlockResponse, error) {
-	req, err := http.NewRequest(http.MethodGet, fmt.Sprintf("%s/eth/v2/beacon/blocks/%d", b.endpoint(), slot), nil)
+	res, err := b.doGetWithArchiveFallback(fmt.Sprintf("/eth/v2/beacon/blocks/%d", slot), "application/json", true)
 	if err != nil {
-		return BeaconBlockResponse{}, fmt.Errorf("%s: %w", ConstructRequestErrorMessage, err)
+		return BeaconBlockResponse{}, err
 	}
-
-	req.Header.Set("accept", "application/json")
-	res, err := b.do(req)
-	if err != nil {
-		return BeaconBlockResponse{}, fmt.Errorf("%s: %w", DoHTTPRequestErrorMessage, err)
-	}
+	defer res.Body.Close()
 
 	if res.StatusCode != http.StatusOK {
 		if res.StatusCode == 404 {
@@ -303,16 +358,11 @@ func (b *BeaconClient) GetBeaconBlockBySlot(slot uint64) (BeaconBlockResponse, e
 }
 
 func (b *BeaconClient) GetBeaconBlockRoot(slot uint64) (common.Hash, error) {
-	req, err := http.NewRequest(http.MethodGet, fmt.Sprintf("%s/eth/v1/beacon/blocks/%d/root", b.endpoint(), slot), nil)
+	res, err := b.doGetWithArchiveFallback(fmt.Sprintf("/eth/v1/beacon/blocks/%d/root", slot), "application/json", true)
 	if err != nil {
-		return common.Hash{}, fmt.Errorf("%s: %w", ConstructRequestErrorMessage, err)
+		return common.Hash{}, err
 	}
-
-	req.Header.Set("accept", "application/json")
-	res, err := b.do(req)
-	if err != nil {
-		return common.Hash{}, fmt.Errorf("%s: %w", DoHTTPRequestErrorMessage, err)
-	}
+	defer res.Body.Close()
 
 	if res.StatusCode != http.StatusOK {
 		if res.StatusCode == 404 {
@@ -344,16 +394,11 @@ func (b *BeaconClient) GetBeaconBlockRoot(slot uint64) (common.Hash, error) {
 func (b *BeaconClient) GetBeaconBlock(blockID common.Hash) (BeaconBlockResponse, error) {
 	var beaconBlockResponse BeaconBlockResponse
 
-	req, err := http.NewRequest(http.MethodGet, fmt.Sprintf("%s/eth/v2/beacon/blocks/%s", b.endpoint(), blockID), nil)
+	res, err := b.doGetWithArchiveFallback(fmt.Sprintf("/eth/v2/beacon/blocks/%s", blockID), "application/json", true)
 	if err != nil {
-		return beaconBlockResponse, fmt.Errorf("%s: %w", ConstructRequestErrorMessage, err)
+		return beaconBlockResponse, err
 	}
-
-	req.Header.Add("Accept", "application/json")
-	res, err := b.do(req)
-	if err != nil {
-		return beaconBlockResponse, fmt.Errorf("%s: %w", DoHTTPRequestErrorMessage, err)
-	}
+	defer res.Body.Close()
 
 	if res.StatusCode != http.StatusOK {
 		return beaconBlockResponse, fmt.Errorf("%s: %d", HTTPStatusNotOKErrorMessage, res.StatusCode)
@@ -520,17 +565,11 @@ func (b *BeaconClient) GetBeaconState(stateIdOrSlot string) ([]byte, error) {
 
 func (b *BeaconClient) GetBeaconBlockBytes(blockID common.Hash) ([]byte, error) {
 	var data []byte
-	req, err := http.NewRequest("GET", fmt.Sprintf("%s/eth/v2/beacon/blocks/%s", b.endpoint(), blockID), nil)
+	res, err := b.doGetWithArchiveFallback(fmt.Sprintf("/eth/v2/beacon/blocks/%s", blockID), "application/octet-stream", true)
 	if err != nil {
 		return data, err
 	}
-
-	req.Header.Add("Accept", "application/octet-stream")
-
-	res, err := b.do(req)
-	if err != nil {
-		return data, err
-	}
+	defer res.Body.Close()
 
 	if res.StatusCode != http.StatusOK {
 		if res.StatusCode == 404 {

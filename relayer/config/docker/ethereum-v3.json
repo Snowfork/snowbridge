@@ -9,6 +9,7 @@
     "channel-id": "${CHANNEL_ID}",
     "beacon": {
       "endpoint": "${BEACON_ENDPOINT}",
+      "archiveEndpoints": "${BEACON_ARCHIVE_ENDPOINTS}",
       "stateServiceEndpoint": "http://beacon-state-service:8080",
       "spec": {
         "syncCommitteeSize": 512,

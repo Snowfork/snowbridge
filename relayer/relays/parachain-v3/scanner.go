@@ -177,7 +177,7 @@ func (s *Scanner) findTasks(
 ) ([]*Task, error) {
 	// Fetch PendingOrders storage in parachain outbound queue
 	storageKey := types.NewStorageKey(types.CreateStorageKeyPrefix("EthereumOutboundQueueV2", "PendingOrders"))
-	keys, err := s.paraConn.API().RPC.State.GetKeys(storageKey, paraHash)
+	keys, err := s.paraConn.FetchKeys(storageKey, paraHash)
 	if err != nil {
 		return nil, fmt.Errorf("fetch nonces from PendingOrders start with key '%v' and hash '%v': %w", storageKey, paraHash, err)
 	}
@@ -224,7 +224,7 @@ func (s *Scanner) findV2Tasks(
 ) ([]*Task, error) {
 	// Fetch PendingOrders storage in parachain outbound queue
 	storageKey := types.NewStorageKey(types.CreateStorageKeyPrefix("EthereumOutboundQueueV2", "PendingOrders"))
-	keys, err := s.paraConn.API().RPC.State.GetKeys(storageKey, paraHash)
+	keys, err := s.paraConn.FetchKeys(storageKey, paraHash)
 	if err != nil {
 		return nil, fmt.Errorf("fetch nonces from PendingOrders start with key '%v' and hash '%v': %w", storageKey, paraHash, err)
 	}
@@ -258,7 +258,7 @@ func (s *Scanner) findV2Tasks(
 
 func (s *Scanner) findV1TasksBackward(ctx context.Context, lastParaBlockNumber uint64, latestParaHash types.Hash) ([]*Task, error) {
 	noncePrefix := types.NewStorageKey(types.CreateStorageKeyPrefix("EthereumOutboundQueue", "Nonce"))
-	nonceKeys, err := s.paraConn.API().RPC.State.GetKeys(noncePrefix, latestParaHash)
+	nonceKeys, err := s.paraConn.FetchKeys(noncePrefix, latestParaHash)
 	if err != nil {
 		return nil, fmt.Errorf("fetch v1 channel nonce keys: %w", err)
 	}
