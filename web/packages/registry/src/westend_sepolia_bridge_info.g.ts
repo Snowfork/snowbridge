@@ -265,34 +265,35 @@ const registry = {
                         name: "Ether",
                         symbol: "Ether",
                         decimals: 18,
+                        deliveryGas: 250000n,
                     },
                     "0x1c7d4b196cb0c7b01d743fbc6116a902379c7238": {
                         token: "0x1c7d4b196cb0c7b01d743fbc6116a902379c7238",
                         name: "USDC",
                         symbol: "USDC",
                         decimals: 6,
-                        deliveryGas: 80000n,
+                        deliveryGas: 200000n,
                     },
                     "0x7169d38820dfd117c3fa1f22a697dba58d90ba06": {
                         token: "0x7169d38820dfd117c3fa1f22a697dba58d90ba06",
                         name: "Test Tether USD",
                         symbol: "USDT",
                         decimals: 6,
-                        deliveryGas: 80000n,
+                        deliveryGas: 200000n,
                     },
                     "0x72c610e05eaafcdf1fa7a2da15374ee90edb1620": {
                         token: "0x72c610e05eaafcdf1fa7a2da15374ee90edb1620",
                         name: "Frequency",
                         symbol: "eFRQCY",
                         decimals: 12,
-                        deliveryGas: 80000n,
+                        deliveryGas: 200000n,
                     },
                     "0xfff9976782d46cc05630d1f6ebab18b2324d6b14": {
                         token: "0xfff9976782d46cc05630d1f6ebab18b2324d6b14",
                         name: "Wrapped Ether",
                         symbol: "WETH",
                         decimals: 18,
-                        deliveryGas: 80000n,
+                        deliveryGas: 200000n,
                     },
                     "0x23838b1bb57cecf4422a57dd8e7f8a087b30d54f": {
                         token: "0x23838b1bb57cecf4422a57dd8e7f8a087b30d54f",
@@ -301,7 +302,7 @@ const registry = {
                         decimals: 8,
                         foreignId:
                             "0xaf13384cf9612ef1ff4b87470ab247d6f8d8110d4f5af2fe290ce6767818712c",
-                        deliveryGas: 80000n,
+                        deliveryGas: 170000n,
                     },
                     "0xb8a0f2703ac6bdd352096c90c2945a097e8f4055": {
                         token: "0xb8a0f2703ac6bdd352096c90c2945a097e8f4055",
@@ -310,7 +311,7 @@ const registry = {
                         decimals: 12,
                         foreignId:
                             "0x2121cfe35065c0c33465fbada265f08e9613428a4b9eb4bb717cd7db2abf622e",
-                        deliveryGas: 80000n,
+                        deliveryGas: 170000n,
                     },
                     "0xf50fb50d65c8c1f6c72e4d8397c984933afc8f7e": {
                         token: "0xf50fb50d65c8c1f6c72e4d8397c984933afc8f7e",
@@ -319,7 +320,7 @@ const registry = {
                         decimals: 12,
                         foreignId:
                             "0x9441dceeeffa7e032eedaccf9b7632e60e86711551a82ffbbb0dda8afd9e4ef7",
-                        deliveryGas: 80000n,
+                        deliveryGas: 170000n,
                     },
                 },
                 key: "ethereum_11155111",
