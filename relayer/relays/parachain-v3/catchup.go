@@ -236,7 +236,7 @@ func (li *BeefyInstantSyncer) runAsyncHandover(ctx context.Context, consensusRes
 	if err != nil {
 		return fmt.Errorf("scan for handover messages: %w", err)
 	}
-	batch := NewMessageBatchBuilder(li.ethereumWriter.GatewayAddress(), false)
+	batch := NewMessageBatchBuilder(li.ethereumWriter.GatewayAddress(), false, beefyBatchMinGasBudget())
 	v2Count, v1Count, err := li.appendMessagesFromScanTasks(
 		ctx, batch, tasks, mmrAnchorRelayBlock, rewardAddress, relayGasPriceWei, v1FeePiggyback,
 	)

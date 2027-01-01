@@ -44,13 +44,30 @@ func gasWithForwardingReserve(gas uint64, hops int) uint64 {
 // Fee pricing uses expected dispatch burn, not MaxDispatchGas ceiling.
 func expectedCommandDispatchGas(command *CommandWrapper) uint64 {
 	switch command.Kind {
-	case 2: // ERC20 unlock/transfer
+	case 2: // unlock: Ether or ERC20
+		if isEtherUnlock(command) {
+			return BaseUnlockEtherGas
+		}
 		return BaseUnlockGas
 	case 4: // PNA mint
 		return BaseMintGas
 	default:
 		return uint64(command.MaxDispatchGas)
 	}
+}
+
+// UnlockNativeToken params are abi.encode(token, recipient, amount); token address(0) is Ether.
+func isEtherUnlock(command *CommandWrapper) bool {
+	params := []byte(command.Params)
+	if len(params) < 32 {
+		return false
+	}
+	for _, b := range params[:32] {
+		if b != 0 {
+			return false
+		}
+	}
+	return true
 }
 
 func minGasForV2SubmitProof(proof *MessageProof) uint64 {
@@ -93,6 +110,19 @@ func (li *BeefyInstantSyncer) applyMulticallGasFloor(opts *bind.TransactOpts, mi
 		}
 		opts.GasLimit = minTotal
 	}
+	capTxGasLimit(opts)
+}
+
+// capTxGasLimit keeps the tx gas limit within MaxTxGas: a transaction above the EIP-7825 cap is
+// never included. A larger configured sink gas-limit or MULTICALL_MAX_GAS_LIMIT is clamped.
+func capTxGasLimit(opts *bind.TransactOpts) {
+	if opts != nil && opts.GasLimit > MaxTxGas {
+		log.WithFields(log.Fields{
+			"gasLimit": opts.GasLimit,
+			"maxTxGas": MaxTxGas,
+		}).Warn("Clamping Multicall3 tx gas limit to the per-transaction gas cap")
+		opts.GasLimit = MaxTxGas
+	}
 }
 
 func strictAggregate3Calls(calls []contracts.Multicall3Call3) []contracts.Multicall3Call3 {
@@ -115,6 +145,7 @@ func applyEffectiveGasLimit(opts *bind.TransactOpts, metrics *DryRunMetrics) {
 		}).Info("Raising Multicall3 tx gas limit to match successful strict dry-run")
 		opts.GasLimit = metrics.EffectiveGasLimit
 	}
+	capTxGasLimit(opts)
 }
 
 type BeefyInstantSyncer struct {
@@ -125,9 +156,9 @@ type BeefyInstantSyncer struct {
 	multicall3         *contracts.Multicall3
 	beefyClientABI     abi.ABI
 	serviceFees        serviceFeeLookup
-	submitMu sync.Mutex // nonce + broadcast for instant/direct-relay/handover/BEEFY steps
-	handoverInFlight atomic.Bool
-	mu sync.Mutex // WS instant vs catch-up scan; handover async outside (nonce via submitMu)
+	submitMu           sync.Mutex // nonce + broadcast for instant/direct-relay/handover/BEEFY steps
+	handoverInFlight   atomic.Bool
+	mu                 sync.Mutex // WS instant vs catch-up scan; handover async outside (nonce via submitMu)
 }
 
 func NewBeefyInstantSyncer(
@@ -461,7 +492,7 @@ func (li *BeefyInstantSyncer) tryDirectRelayAnchoredMessages(ctx context.Context
 		return false, fmt.Errorf("suggest relay gas price: %w", err)
 	}
 
-	batch := NewMessageBatchBuilder(li.ethereumWriter.GatewayAddress(), true)
+	batch := NewMessageBatchBuilder(li.ethereumWriter.GatewayAddress(), true, directRelayBatchMinGasBudget())
 	v2Count, v1Count, err := li.appendMessagesFromScanTasks(
 		ctx, batch, tasks, latestBeefyBlockOnEthereum, rewardAddress, relayGasPriceWei, v1FeeFull,
 	)
@@ -477,6 +508,7 @@ func (li *BeefyInstantSyncer) tryDirectRelayAnchoredMessages(ctx context.Context
 	if txOpts.GasLimit == 0 || txOpts.GasLimit < minTotal {
 		txOpts.GasLimit = minTotal
 	}
+	capTxGasLimit(txOpts)
 
 	metrics, err := li.simulateAggregate3(ctx, li.ethereumWriter.dryRunClientConn(), batch.Calls, txOpts.GasLimit)
 	if err != nil {
@@ -756,22 +788,42 @@ func (li *BeefyInstantSyncer) doScanAndInstantRelayV2(ctx context.Context, beefy
 type MessageBatchBuilder struct {
 	gatewayAddress common.Address
 	allowFailure   bool
-	Calls          []contracts.Multicall3Call3
-	MinGasSum uint64 // gas-limit floor (MaxDispatchGas for v2)
-	FeeGasSum uint64 // expected burn for fee pricing
-	TotalFeeWei *big.Int
+	minGasBudget   uint64 // MinGasSum never exceeds this, so the tx stays under MaxTxGas
+	// V1 channels with a message left out of this batch. V1 nonces must be delivered in order
+	// per channel, so no later message on such a channel may be added.
+	blockedV1Channels map[[32]byte]struct{}
+	Calls             []contracts.Multicall3Call3
+	MinGasSum         uint64 // gas-limit floor (MaxDispatchGas for v2)
+	FeeGasSum         uint64 // expected burn for fee pricing
+	TotalFeeWei       *big.Int
 }
 
-func NewMessageBatchBuilder(gatewayAddress common.Address, allowFailure bool) *MessageBatchBuilder {
+func NewMessageBatchBuilder(gatewayAddress common.Address, allowFailure bool, minGasBudget uint64) *MessageBatchBuilder {
 	return &MessageBatchBuilder{
 		gatewayAddress: gatewayAddress,
 		allowFailure:   allowFailure,
+		minGasBudget:   minGasBudget,
 		Calls:          make([]contracts.Multicall3Call3, 0),
 		TotalFeeWei:    big.NewInt(0),
 	}
 }
 
-func (b *MessageBatchBuilder) AddCall(calldata []byte, minGas, feeGas uint64, feeWei *big.Int) {
+// AddCall adds a submit call unless it would push the batch over its gas budget, in which case
+// it returns false and the message is left for a later batch.
+func (b *MessageBatchBuilder) AddCall(calldata []byte, minGas, feeGas uint64, feeWei *big.Int) bool {
+	if b.MinGasSum+minGas > b.minGasBudget {
+		fields := log.Fields{
+			"messageMinGas": minGas,
+			"batchMinGas":   b.MinGasSum,
+			"batchBudget":   b.minGasBudget,
+		}
+		if minGas > b.minGasBudget {
+			log.WithFields(fields).Error("Message needs more gas than one transaction allows; it cannot be relayed in a batch")
+		} else {
+			log.WithFields(fields).Warn("Message does not fit in this batch's gas budget; leaving it for a later batch")
+		}
+		return false
+	}
 	b.Calls = append(b.Calls, contracts.Multicall3Call3{
 		Target:       b.gatewayAddress,
 		AllowFailure: b.allowFailure,
@@ -780,6 +832,24 @@ func (b *MessageBatchBuilder) AddCall(calldata []byte, minGas, feeGas uint64, fe
 	b.MinGasSum += minGas
 	b.FeeGasSum += feeGas
 	b.TotalFeeWei.Add(b.TotalFeeWei, feeWei)
+	return true
+}
+
+// AddV1Call adds a submitV1 call for a channel. Once a message on a channel does not fit, the
+// channel is blocked for the rest of the batch: Gateway.submitV1 requires nonce == inboundNonce+1,
+// so adding a later nonce would revert with InvalidNonce and take a strict aggregate3 down.
+func (b *MessageBatchBuilder) AddV1Call(channelID [32]byte, calldata []byte, minGas, feeGas uint64, feeWei *big.Int) bool {
+	if _, blocked := b.blockedV1Channels[channelID]; blocked {
+		return false
+	}
+	if b.AddCall(calldata, minGas, feeGas, feeWei) {
+		return true
+	}
+	if b.blockedV1Channels == nil {
+		b.blockedV1Channels = make(map[[32]byte]struct{})
+	}
+	b.blockedV1Channels[channelID] = struct{}{}
+	return false
 }
 
 func (li *BeefyInstantSyncer) checkV2ProofAlreadyRelayed(ctx context.Context, proof *MessageProof) (bool, error) {
